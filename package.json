@@ -1,0 +1,31 @@
+{
+  "name": "accountant-tele-v2",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate:local": "wrangler d1 migrations apply accountant-tele-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply accountant-tele-db --remote",
+    "webhook:setup": "tsx scripts/setup-webhook.ts",
+    "spike:check": "tsx scripts/spike-check.ts",
+    "import:v1": "tsx scripts/import-v1.ts",
+    "deploy": "npm run typecheck && npm test && npm run db:migrate:remote && wrangler deploy"
+  },
+  "dependencies": {
+    "grammy": "^1.35.0",
+    "hono": "^4.7.5",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250408.0",
+    "@types/node": "^22.14.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.1",
+    "wrangler": "^4.10.0"
+  }
+}

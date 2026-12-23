@@ -1,0 +1,1208 @@
+(() => {
+  "use strict";
+
+  const CACHE_KEY = "accountant_tele_v2_bootstrap";
+  const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+
+  if (tg) {
+    tg.ready();
+    tg.expand();
+    const syncTheme = () => {
+      document.documentElement.classList.toggle("dark", tg.colorScheme === "dark");
+    };
+    syncTheme();
+    if (typeof tg.onEvent === "function") {
+      tg.onEvent("themeChanged", syncTheme);
+    }
+  }
+
+  function haptic(type = "light") {
+    try {
+      if (tg && tg.HapticFeedback) {
+        if (type === "success" || type === "error") {
+          tg.HapticFeedback.notificationOccurred(type);
+        } else {
+          tg.HapticFeedback.impactOccurred(type);
+        }
+      }
+    } catch {
+      // Ignore outside Telegram
+    }
+  }
+
+  // ==================== STATE ====================
+  const state = {
+    today: "",
+    people: [],
+    balances: [],
+    bank: null,
+    // Quick entry tab
+    amount: 0,
+    kind: "lend",
+    selectedPersonIds: new Set(),
+    newPersonNames: [],
+    splitMode: "none",
+    includeMe: true,
+    // Debts detail tab
+    activePersonId: null,
+    activePersonDetail: null,
+    editingEntry: null,
+    // Settle tab
+    settlePersonId: null,
+    settleMonth: "all",
+    settlePreview: null,
+    issuedSettlement: null,
+  };
+
+  // ==================== HELPERS ====================
+  function formatMoney(num) {
+    const rounded = Math.round(Math.abs(Number(num) || 0));
+    return String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ".") + "đ";
+  }
+
+  function formatDigits(num) {
+    const rounded = Math.round(Math.abs(Number(num) || 0));
+    if (!rounded) return "";
+    return String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  }
+
+  function formatDateShort(yyyyMmDd) {
+    if (!yyyyMmDd || !/^\d{4}-\d{2}-\d{2}$/.test(yyyyMmDd)) return yyyyMmDd || "";
+    const [y, m, d] = yyyyMmDd.split("-");
+    const curYear = (state.today || "").slice(0, 4);
+    return y === curYear ? `${d}/${m}` : `${d}/${m}/${y}`;
+  }
+
+  function entryDelta(kind, amount) {
+    if (kind === "lend" || kind === "payment_out") return amount;
+    return -amount;
+  }
+
+  function plainEntryText(name, kind, amount) {
+    const money = formatMoney(amount);
+    switch (kind) {
+      case "lend":
+        return `${name} nợ bạn ${money}`;
+      case "borrow":
+        return `Bạn nợ ${name} ${money}`;
+      case "payment_in":
+        return `${name} đã trả bạn ${money}`;
+      case "payment_out":
+        return `Bạn đã trả ${name} ${money}`;
+      default:
+        return `${name}: ${money}`;
+    }
+  }
+
+  function plainBalanceText(name, net) {
+    if (net > 0) return `${name} nợ bạn ${formatMoney(net)}`;
+    if (net < 0) return `Bạn nợ ${name} ${formatMoney(-net)}`;
+    return `${name}: đã cân bằng`;
+  }
+
+  function computeEqualSplit(total, count, includeMe) {
+    if (count <= 0 || total <= 0) return [];
+    if (includeMe) {
+      const share = Math.floor(total / (count + 1));
+      return new Array(count).fill(share);
+    }
+    const base = Math.floor(total / count);
+    const rem = total - base * count;
+    return Array.from({ length: count }, (_, idx) => (idx === 0 ? base + rem : base));
+  }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  let toastTimer = null;
+  function showToast(message, actionLabel, onAction) {
+    const toast = document.getElementById("toast");
+    const textEl = document.getElementById("toast-text");
+    const btnEl = document.getElementById("toast-action");
+    textEl.textContent = message;
+    if (actionLabel && typeof onAction === "function") {
+      btnEl.textContent = actionLabel;
+      btnEl.classList.remove("hidden");
+      btnEl.onclick = () => {
+        hideToast();
+        onAction();
+      };
+    } else {
+      btnEl.classList.add("hidden");
+      btnEl.onclick = null;
+    }
+    toast.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, actionLabel ? 6000 : 2800);
+  }
+
+  function hideToast() {
+    document.getElementById("toast").classList.add("hidden");
+  }
+
+  function showAuthBanner(msg) {
+    const banner = document.getElementById("auth-banner");
+    if (!msg) {
+      banner.classList.add("hidden");
+      banner.textContent = "";
+    } else {
+      banner.textContent = msg;
+      banner.classList.remove("hidden");
+    }
+  }
+
+  // ==================== API CLIENT ====================
+  function getInitData() {
+    return tg && tg.initData ? tg.initData : "";
+  }
+
+  async function apiRequest(path, options = {}) {
+    const initData = getInitData();
+    const headers = new Headers(options.headers || {});
+    if (initData) {
+      headers.set("X-Telegram-Init-Data", initData);
+    }
+    if (options.json !== undefined) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    const res = await fetch(path, {
+      method: options.method || "GET",
+      headers,
+      body: options.json !== undefined ? JSON.stringify(options.json) : options.body,
+    });
+
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (res.status === 401) {
+      showAuthBanner("Phiên xác thực Telegram chưa hợp lệ. Hãy mở Mini App trực tiếp từ nút trong Bot Telegram.");
+      throw new Error(data.error || "Unauthorized");
+    }
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `Lỗi máy chủ (${res.status})`);
+    }
+    showAuthBanner("");
+    return data;
+  }
+
+  function saveBootstrapCache(data) {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  function loadBootstrapCache() {
+    try {
+      const raw = localStorage.getItem(CACHE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function applyBootstrap(data) {
+    if (!data) return;
+    if (data.today) {
+      state.today = data.today;
+      const dateInput = document.getElementById("date-input");
+      if (!dateInput.value) dateInput.value = data.today;
+    }
+    if (Array.isArray(data.people)) state.people = data.people;
+    if (Array.isArray(data.balances)) state.balances = data.balances;
+    if (data.bank !== undefined) state.bank = data.bank;
+
+    renderPeopleChips();
+    renderSplitCard();
+    renderDebtsList();
+    renderSettlePersonSelect();
+  }
+
+  async function refreshBootstrap() {
+    try {
+      const data = await apiRequest("/api/app/bootstrap");
+      saveBootstrapCache(data);
+      applyBootstrap(data);
+    } catch (err) {
+      if (!getInitData()) {
+        showAuthBanner("Hãy mở Mini App từ nút 'Mở Sổ' trong Bot Telegram để xác thực bảo mật.");
+      } else {
+        showToast(err.message || "Không tải được dữ liệu");
+      }
+    }
+  }
+
+  // ==================== TAB NAVIGATION ====================
+  function switchTab(tabName) {
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+    document.querySelectorAll(".tab-item").forEach((b) => b.classList.remove("active"));
+    const panel = document.getElementById(`tab-${tabName}`);
+    const btn = document.querySelector(`.tab-item[data-tab="${tabName}"]`);
+    if (panel) panel.classList.add("active");
+    if (btn) btn.classList.add("active");
+
+    if (tabName === "settle" && !state.settlePreview) {
+      loadSettlePreview();
+    }
+  }
+
+  // ==================== TAB 1: GHI NHANH ====================
+  const amountInput = document.getElementById("amount-input");
+
+  function setAmount(val) {
+    state.amount = Math.max(0, Math.min(999_999_999, Math.round(Number(val) || 0)));
+    amountInput.value = formatDigits(state.amount);
+    renderSplitCard();
+  }
+
+  amountInput.addEventListener("input", () => {
+    const digits = amountInput.value.replace(/[^\d]/g, "");
+    state.amount = digits ? Number(digits) : 0;
+    amountInput.value = formatDigits(state.amount);
+    renderSplitCard();
+  });
+
+  document.querySelectorAll("[data-amt-add]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic("light");
+      setAmount(state.amount + Number(btn.dataset.amtAdd));
+    });
+  });
+
+  document.querySelectorAll("[data-amt-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic("light");
+      if (btn.dataset.amtAction === "k000") {
+        if (state.amount > 0) setAmount(state.amount * 1000);
+      } else if (btn.dataset.amtAction === "clear") {
+        setAmount(0);
+      }
+    });
+  });
+
+  document.querySelectorAll(".kind-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic("light");
+      state.kind = btn.dataset.kind;
+      document.querySelectorAll(".kind-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderSplitCard();
+    });
+  });
+
+  function getSelectedPeopleList() {
+    const selected = [];
+    for (const p of state.people) {
+      if (state.selectedPersonIds.has(p.id)) {
+        selected.push({ id: p.id, name: p.name, isNew: false });
+      }
+    }
+    for (const name of state.newPersonNames) {
+      selected.push({ id: null, name, isNew: true });
+    }
+    return selected;
+  }
+
+  function renderPeopleChips() {
+    const container = document.getElementById("people-chips");
+    container.textContent = "";
+
+    for (const p of state.people) {
+      const chip = el("button", "chip", p.name);
+      chip.type = "button";
+      if (state.selectedPersonIds.has(p.id)) chip.classList.add("selected");
+      chip.addEventListener("click", () => {
+        haptic("light");
+        if (state.selectedPersonIds.has(p.id)) {
+          state.selectedPersonIds.delete(p.id);
+        } else {
+          state.selectedPersonIds.add(p.id);
+        }
+        renderPeopleChips();
+        renderSplitCard();
+      });
+      container.appendChild(chip);
+    }
+
+    for (const name of state.newPersonNames) {
+      const chip = el("button", "chip selected", `${name} (mới) ×`);
+      chip.type = "button";
+      chip.addEventListener("click", () => {
+        state.newPersonNames = state.newPersonNames.filter((n) => n !== name);
+        renderPeopleChips();
+        renderSplitCard();
+      });
+      container.appendChild(chip);
+    }
+
+    const totalSelected = state.selectedPersonIds.size + state.newPersonNames.length;
+    document.getElementById("selected-count").textContent = `${totalSelected} người`;
+  }
+
+  document.getElementById("add-new-person-btn").addEventListener("click", () => {
+    const input = document.getElementById("new-person-input");
+    const name = input.value.trim().replace(/\s+/g, " ");
+    if (!name) return;
+    if (!state.newPersonNames.includes(name)) {
+      state.newPersonNames.push(name);
+    }
+    input.value = "";
+    haptic("light");
+    renderPeopleChips();
+    renderSplitCard();
+  });
+
+  document.querySelectorAll("#split-mode-row .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic("light");
+      state.splitMode = btn.dataset.split;
+      document
+        .querySelectorAll("#split-mode-row .seg-btn")
+        .forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderSplitCard();
+    });
+  });
+
+  document.getElementById("include-me-checkbox").addEventListener("change", (ev) => {
+    state.includeMe = ev.target.checked;
+    renderSplitCard();
+  });
+
+  function renderSplitCard() {
+    const card = document.getElementById("split-card");
+    const includeRow = document.getElementById("include-me-row");
+    const preview = document.getElementById("split-preview");
+    const selected = getSelectedPeopleList();
+
+    if (selected.length === 0 || state.amount <= 0) {
+      card.classList.add("hidden");
+      return;
+    }
+
+    card.classList.remove("hidden");
+    includeRow.classList.toggle("hidden", state.splitMode !== "equal");
+    preview.textContent = "";
+
+    const amounts =
+      state.splitMode === "equal"
+        ? computeEqualSplit(state.amount, selected.length, state.includeMe)
+        : selected.map(() => state.amount);
+
+    selected.forEach((person, idx) => {
+      const share = amounts[idx] || 0;
+      const line = el("div", "", `• ${plainEntryText(person.name, state.kind, share)}`);
+      preview.appendChild(line);
+    });
+  }
+
+  document.getElementById("save-entry-btn").addEventListener("click", async () => {
+    const selected = getSelectedPeopleList();
+    if (state.amount <= 0) {
+      showToast("Vui lòng nhập số tiền lớn hơn 0đ");
+      haptic("error");
+      return;
+    }
+    if (selected.length === 0) {
+      showToast("Vui lòng chọn hoặc thêm ít nhất 1 người");
+      haptic("error");
+      return;
+    }
+
+    const btn = document.getElementById("save-entry-btn");
+    btn.disabled = true;
+    btn.textContent = "Đang lưu...";
+
+    try {
+      const note = document.getElementById("note-input").value.trim();
+      const entryDate = document.getElementById("date-input").value || state.today;
+      const res = await apiRequest("/api/app/entries", {
+        method: "POST",
+        json: {
+          kind: state.kind,
+          amount: state.amount,
+          amountIsTotal: state.splitMode === "equal",
+          split: state.splitMode,
+          includeMe: state.includeMe,
+          personIds: Array.from(state.selectedPersonIds),
+          newPersonNames: state.newPersonNames,
+          note,
+          entryDate,
+        },
+      });
+
+      haptic("success");
+      applyBootstrap({ people: res.people, balances: res.balances });
+      saveBootstrapCache({
+        today: state.today,
+        people: state.people,
+        balances: state.balances,
+        bank: state.bank,
+      });
+
+      // Reset form cleanly
+      setAmount(0);
+      state.selectedPersonIds.clear();
+      state.newPersonNames = [];
+      state.splitMode = "none";
+      document
+        .querySelectorAll("#split-mode-row .seg-btn")
+        .forEach((b) => b.classList.toggle("active", b.dataset.split === "none"));
+      document.getElementById("note-input").value = "";
+      renderPeopleChips();
+      renderSplitCard();
+
+      showToast(`Đã lưu ${res.entries.length} giao dịch!`);
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Lưu thất bại");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Lưu giao dịch";
+    }
+  });
+
+  // ==================== TAB 2: CÔNG NỢ ====================
+  function renderDebtsList() {
+    let receivable = 0;
+    let payable = 0;
+    for (const b of state.balances) {
+      if (b.net > 0) receivable += b.net;
+      if (b.net < 0) payable += -b.net;
+    }
+    const netAll = receivable - payable;
+
+    document.getElementById("sum-receivable").textContent = formatMoney(receivable);
+    document.getElementById("sum-payable").textContent = formatMoney(payable);
+    document.getElementById("sum-net").textContent =
+      (netAll >= 0 ? "+" : "-") + formatMoney(Math.abs(netAll));
+
+    const listEl = document.getElementById("balances-list");
+    listEl.textContent = "";
+
+    if (state.balances.length === 0) {
+      listEl.appendChild(
+        el("div", "empty-state", "Hiện không có khoản công nợ nào đang mở."),
+      );
+      return;
+    }
+
+    for (const b of state.balances) {
+      const card = el("button", "person-card");
+      card.type = "button";
+
+      const left = el("div", "person-left");
+      const initial = (b.person_name || "?").trim().slice(0, 1).toUpperCase();
+      left.appendChild(el("div", "avatar", initial));
+
+      const meta = el("div", "person-meta");
+      meta.appendChild(el("div", "person-name", b.person_name));
+      meta.appendChild(
+        el(
+          "div",
+          "person-sub",
+          `${plainBalanceText(b.person_name, b.net)} • ${b.open_count} khoản`,
+        ),
+      );
+      left.appendChild(meta);
+      card.appendChild(left);
+
+      const badgeClass = b.net > 0 ? "amount-badge pos" : b.net < 0 ? "amount-badge neg" : "amount-badge";
+      const badgeText =
+        b.net > 0 ? `+${formatMoney(b.net)}` : b.net < 0 ? `-${formatMoney(-b.net)}` : "0đ";
+      card.appendChild(el("div", badgeClass, badgeText));
+
+      card.addEventListener("click", () => openPersonDetail(b.person_id));
+      listEl.appendChild(card);
+    }
+  }
+
+  async function openPersonDetail(personId) {
+    state.activePersonId = personId;
+    document.getElementById("debts-list-view").classList.add("hidden");
+    document.getElementById("person-detail-view").classList.remove("hidden");
+
+    const openEl = document.getElementById("person-open-entries");
+    openEl.textContent = "";
+    openEl.appendChild(el("div", "empty-state", "Đang tải chi tiết..."));
+
+    try {
+      const data = await apiRequest(`/api/app/people/${personId}/entries`);
+      state.activePersonDetail = data;
+      renderPersonDetail(data);
+    } catch (err) {
+      showToast(err.message || "Không tải được chi tiết");
+    }
+  }
+
+  function renderPersonDetail(data) {
+    const hero = document.getElementById("person-detail-hero");
+    hero.textContent = "";
+    hero.appendChild(el("div", "person-name", data.person.name));
+    hero.appendChild(
+      el("div", "person-sub", plainBalanceText(data.person.name, data.totals.net)),
+    );
+
+    const openEntries = data.entries.filter((e) => !e.settlement_id);
+    const closedEntries = data.entries.filter((e) => Boolean(e.settlement_id));
+
+    const openContainer = document.getElementById("person-open-entries");
+    openContainer.textContent = "";
+    if (openEntries.length === 0) {
+      openContainer.appendChild(el("div", "empty-state", "Không còn khoản nào đang mở."));
+    } else {
+      for (const entry of openEntries) {
+        openContainer.appendChild(buildEntryCard(entry, true));
+      }
+    }
+
+    const closedWrap = document.getElementById("person-closed-wrap");
+    const closedContainer = document.getElementById("person-closed-entries");
+    closedContainer.textContent = "";
+    if (closedEntries.length > 0) {
+      closedWrap.classList.remove("hidden");
+      for (const entry of closedEntries.slice(0, 20)) {
+        closedContainer.appendChild(buildEntryCard(entry, false));
+      }
+    } else {
+      closedWrap.classList.add("hidden");
+    }
+  }
+
+  function buildEntryCard(entry, editable) {
+    const card = el("div", "entry-card");
+    const top = el("div", "entry-top");
+    top.appendChild(
+      el("strong", "", plainEntryText(entry.person_name, entry.kind, entry.amount)),
+    );
+    top.appendChild(el("span", "hint-text", formatDateShort(entry.entry_date)));
+    card.appendChild(top);
+
+    if (entry.note) {
+      card.appendChild(el("div", "person-sub", entry.note));
+    }
+
+    if (editable) {
+      const actions = el("div", "entry-actions");
+      const editBtn = el("button", "entry-btn", "✏️ Sửa");
+      editBtn.type = "button";
+      editBtn.addEventListener("click", () => openEditModal(entry));
+
+      const delBtn = el("button", "entry-btn danger", "🗑️ Xoá");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", () => deleteEntryWithUndo(entry));
+
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
+      card.appendChild(actions);
+    } else {
+      card.appendChild(el("div", "hint-text", `Đã chốt (Phiếu #${entry.settlement_id})`));
+    }
+
+    return card;
+  }
+
+  async function deleteEntryWithUndo(entry) {
+    try {
+      const res = await apiRequest(`/api/app/entries/${entry.id}`, { method: "DELETE" });
+      haptic("light");
+      applyBootstrap({ balances: res.balances });
+      await openPersonDetail(entry.person_id);
+
+      showToast(`Đã xoá khoản ${formatMoney(entry.amount)}`, "Hoàn tác", async () => {
+        try {
+          const restored = await apiRequest(`/api/app/entries/${entry.id}/restore`, {
+            method: "POST",
+          });
+          applyBootstrap({ balances: restored.balances });
+          if (state.activePersonId === entry.person_id) {
+            await openPersonDetail(entry.person_id);
+          }
+          showToast("Đã khôi phục giao dịch");
+        } catch (err) {
+          showToast(err.message || "Không khôi phục được");
+        }
+      });
+    } catch (err) {
+      showToast(err.message || "Không xoá được");
+    }
+  }
+
+  function openEditModal(entry) {
+    state.editingEntry = entry;
+    document.getElementById("edit-amount").value = formatDigits(entry.amount);
+    document.getElementById("edit-kind").value = entry.kind;
+    document.getElementById("edit-note").value = entry.note || "";
+    document.getElementById("edit-date").value = entry.entry_date || state.today;
+    document.getElementById("edit-modal").classList.remove("hidden");
+  }
+
+  function closeEditModal() {
+    state.editingEntry = null;
+    document.getElementById("edit-modal").classList.add("hidden");
+  }
+
+  document.getElementById("close-edit-modal").addEventListener("click", closeEditModal);
+  document.getElementById("edit-amount").addEventListener("input", (ev) => {
+    const digits = ev.target.value.replace(/[^\d]/g, "");
+    ev.target.value = digits ? formatDigits(Number(digits)) : "";
+  });
+
+  document.getElementById("save-edit-btn").addEventListener("click", async () => {
+    if (!state.editingEntry) return;
+    const digits = document.getElementById("edit-amount").value.replace(/[^\d]/g, "");
+    const amount = Number(digits);
+    if (!amount || amount <= 0) {
+      showToast("Số tiền phải lớn hơn 0đ");
+      return;
+    }
+
+    try {
+      const res = await apiRequest(`/api/app/entries/${state.editingEntry.id}`, {
+        method: "PATCH",
+        json: {
+          amount,
+          kind: document.getElementById("edit-kind").value,
+          note: document.getElementById("edit-note").value.trim(),
+          entry_date: document.getElementById("edit-date").value,
+        },
+      });
+      haptic("success");
+      const pid = state.editingEntry.person_id;
+      closeEditModal();
+      applyBootstrap({ balances: res.balances });
+      await openPersonDetail(pid);
+      showToast("Đã cập nhật giao dịch");
+    } catch (err) {
+      showToast(err.message || "Cập nhật thất bại");
+    }
+  });
+
+  document.getElementById("back-to-debts-btn").addEventListener("click", () => {
+    state.activePersonId = null;
+    document.getElementById("person-detail-view").classList.add("hidden");
+    document.getElementById("debts-list-view").classList.remove("hidden");
+  });
+
+  document.getElementById("refresh-debts-btn").addEventListener("click", () => {
+    haptic("light");
+    refreshBootstrap();
+  });
+
+  document.getElementById("goto-settle-btn").addEventListener("click", () => {
+    if (state.activePersonId) {
+      state.settlePersonId = state.activePersonId;
+      state.settleMonth = "all";
+      state.issuedSettlement = null;
+      renderSettlePersonSelect();
+      switchTab("settle");
+      loadSettlePreview();
+    }
+  });
+
+  // ==================== TAB 3: CHỐT SỔ & CANVAS PNG ====================
+  function renderSettlePersonSelect() {
+    const sel = document.getElementById("settle-person-select");
+    const prev = state.settlePersonId || Number(sel.value) || null;
+    sel.textContent = "";
+
+    if (state.balances.length === 0) {
+      sel.appendChild(el("option", "", "Không có công nợ mở"));
+      state.settlePersonId = null;
+      return;
+    }
+
+    for (const b of state.balances) {
+      const opt = el(
+        "option",
+        "",
+        `${b.person_name} (${b.net >= 0 ? "+" : "-"}${formatMoney(Math.abs(b.net))})`,
+      );
+      opt.value = String(b.person_id);
+      sel.appendChild(opt);
+    }
+
+    const exists = state.balances.some((b) => b.person_id === prev);
+    state.settlePersonId = exists ? prev : state.balances[0].person_id;
+    sel.value = String(state.settlePersonId);
+  }
+
+  document.getElementById("settle-person-select").addEventListener("change", (ev) => {
+    state.settlePersonId = Number(ev.target.value) || null;
+    state.settleMonth = "all";
+    state.issuedSettlement = null;
+    loadSettlePreview();
+  });
+
+  document.getElementById("settle-month-select").addEventListener("change", (ev) => {
+    state.settleMonth = ev.target.value || "all";
+    state.issuedSettlement = null;
+    loadSettlePreview();
+  });
+
+  async function loadSettlePreview() {
+    const previewBox = document.getElementById("invoice-preview-box");
+    const emptyBox = document.getElementById("invoice-empty-box");
+    const actionsBox = document.getElementById("invoice-actions");
+    const issuedActions = document.getElementById("issued-settlement-actions");
+    issuedActions.classList.add("hidden");
+
+    if (!state.settlePersonId) {
+      previewBox.classList.add("hidden");
+      actionsBox.classList.add("hidden");
+      emptyBox.classList.remove("hidden");
+      return;
+    }
+
+    try {
+      const q = new URLSearchParams({
+        personId: String(state.settlePersonId),
+        month: state.settleMonth || "all",
+      });
+      const data = await apiRequest(`/api/app/settlement/preview?${q.toString()}`);
+      state.settlePreview = data;
+
+      // Populate month selector
+      const monthSel = document.getElementById("settle-month-select");
+      monthSel.textContent = "";
+      const allOpt = el("option", "", "Tất cả khoản đang mở");
+      allOpt.value = "all";
+      monthSel.appendChild(allOpt);
+      for (const m of data.months || []) {
+        const [y, mm] = m.month.split("-");
+        const opt = el("option", "", `Tháng ${mm}/${y} (${m.count} khoản)`);
+        opt.value = m.month;
+        monthSel.appendChild(opt);
+      }
+      monthSel.value = data.month || "all";
+
+      if (!data.entries || data.entries.length === 0) {
+        previewBox.classList.add("hidden");
+        actionsBox.classList.add("hidden");
+        emptyBox.classList.remove("hidden");
+        return;
+      }
+
+      emptyBox.classList.add("hidden");
+      previewBox.classList.remove("hidden");
+      actionsBox.classList.remove("hidden");
+      renderInvoicePreviewCard(data, null);
+    } catch (err) {
+      showToast(err.message || "Không tải được phiếu đối soát");
+    }
+  }
+
+  function renderInvoicePreviewCard(data, issued) {
+    const box = document.getElementById("invoice-preview-box");
+    box.textContent = "";
+
+    const header = el("div", "invoice-header");
+    const title = issued
+      ? `PHIẾU ĐỐI SOÁT #${issued.settlement.id}`
+      : "XEM TRƯỚC PHIẾU ĐỐI SOÁT";
+    header.appendChild(el("div", "invoice-title", title));
+    header.appendChild(
+      el(
+        "div",
+        "invoice-sub",
+        `${data.person.name} • ${data.periodLabel}`,
+      ),
+    );
+    box.appendChild(header);
+
+    const body = el("div", "invoice-body");
+
+    for (const e of data.entries) {
+      const row = el("div", "invoice-line");
+      const left = el(
+        "div",
+        "",
+        `${formatDateShort(e.entry_date)} • ${e.note || (e.kind === "lend" ? "Chi hộ" : e.kind === "borrow" ? "Mình nợ" : "Thanh toán")}`,
+      );
+      const delta = entryDelta(e.kind, e.amount);
+      const right = el(
+        "strong",
+        delta >= 0 ? "amount-badge pos" : "amount-badge neg",
+        `${delta >= 0 ? "+" : "-"}${formatMoney(Math.abs(delta))}`,
+      );
+      row.appendChild(left);
+      row.appendChild(right);
+      body.appendChild(row);
+    }
+
+    const totalBox = el("div", "invoice-total-box");
+    const net = data.totals.net;
+    if (net > 0) {
+      totalBox.appendChild(el("span", "", `${data.person.name} chuyển bạn`));
+      totalBox.appendChild(el("span", "amount-badge pos", formatMoney(net)));
+    } else if (net < 0) {
+      totalBox.appendChild(el("span", "", `Bạn cần trả ${data.person.name}`));
+      totalBox.appendChild(el("span", "amount-badge neg", formatMoney(-net)));
+    } else {
+      totalBox.appendChild(el("span", "", "Cân bằng"));
+      totalBox.appendChild(el("span", "amount-badge", "0đ"));
+    }
+    body.appendChild(totalBox);
+
+    // VietQR framed bank card ONLY when net > 0
+    if (net > 0 && data.bank) {
+      const memo = issued ? issued.memo : data.previewMemo;
+      const qrFrame = el("div", "invoice-qr-frame");
+      const img = document.createElement("img");
+      img.alt = "Mã VietQR thanh toán";
+      const proxyQ = new URLSearchParams({
+        amount: String(net),
+        memo: memo || "CHOT SO",
+        initData: getInitData(),
+      });
+      img.src = `/api/app/qr-proxy?${proxyQ.toString()}`;
+      qrFrame.appendChild(img);
+
+      const bankGrid = el("div", "bank-grid");
+      const rows = [
+        ["Ngân hàng", data.bank.bankId],
+        ["Số tài khoản", data.bank.accountNo],
+        ["Chủ tài khoản", data.bank.accountName],
+        ["Số tiền", formatMoney(net)],
+        ["Nội dung CK", memo || "CHOT SO"],
+      ];
+      for (const [k, v] of rows) {
+        const br = el("div", "bank-row");
+        br.appendChild(el("span", "bank-key", k));
+        br.appendChild(el("span", "bank-val", v));
+        bankGrid.appendChild(br);
+      }
+      qrFrame.appendChild(bankGrid);
+      body.appendChild(qrFrame);
+    }
+
+    box.appendChild(body);
+  }
+
+  function loadImageBlob(url) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("Không tải được ảnh QR"));
+      img.src = url;
+    });
+  }
+
+  function drawRoundedRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  /**
+   * Draw a crisp 2x retina shareable PNG invoice card with framed VietQR + bank details.
+   */
+  async function renderShareableInvoicePng(issued) {
+    const scale = 2;
+    const width = 440;
+    const pad = 22;
+    const entries = issued.entries || [];
+    const net = issued.settlement.net;
+    const showQr = net > 0 && Boolean(issued.bank);
+
+    let qrImg = null;
+    if (showQr) {
+      const proxyQ = new URLSearchParams({
+        amount: String(net),
+        memo: issued.memo || `CHOT SO ${issued.settlement.id}`,
+        initData: getInitData(),
+      });
+      try {
+        qrImg = await loadImageBlob(`/api/app/qr-proxy?${proxyQ.toString()}`);
+      } catch {
+        qrImg = null;
+      }
+    }
+
+    const headerH = 92;
+    const rowH = 34;
+    const listH = Math.max(1, entries.length) * rowH + 28;
+    const totalsH = 74;
+    const qrSectionH = showQr ? 395 : 24;
+    const footerH = 36;
+    const height = headerH + listH + totalsH + qrSectionH + footerH;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+
+    // Background
+    ctx.fillStyle = "#f1f5f9";
+    ctx.fillRect(0, 0, width, height);
+
+    // Main card
+    drawRoundedRect(ctx, 10, 10, width - 20, height - 20, 18);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Header gradient
+    ctx.save();
+    drawRoundedRect(ctx, 10, 10, width - 20, headerH, 18);
+    ctx.clip();
+    const grad = ctx.createLinearGradient(10, 10, width - 10, headerH + 10);
+    grad.addColorStop(0, "#1d4ed8");
+    grad.addColorStop(1, "#0f766e");
+    ctx.fillStyle = grad;
+    ctx.fillRect(10, 10, width - 20, headerH);
+    ctx.restore();
+
+    // Header text
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 19px system-ui, -apple-system, sans-serif";
+    ctx.fillText(`PHIẾU ĐỐI SOÁT #${issued.settlement.id}`, pad + 6, 46);
+    ctx.font = "500 13px system-ui, -apple-system, sans-serif";
+    ctx.fillStyle = "rgba(255,255,255,0.92)";
+    ctx.fillText(
+      `Đối tượng: ${issued.settlement.person_name}  •  ${issued.periodLabel}`,
+      pad + 6,
+      72,
+    );
+
+    // Entries list
+    let y = 10 + headerH + 24;
+    ctx.font = "bold 12px system-ui, -apple-system, sans-serif";
+    ctx.fillStyle = "#64748b";
+    ctx.fillText("CHI TIẾT CÁC KHOẢN", pad + 6, y);
+    y += 16;
+
+    for (const e of entries) {
+      y += rowH - 8;
+      const dateStr = formatDateShort(e.entry_date);
+      const rawLabel =
+        e.note ||
+        (e.kind === "lend"
+          ? "Chi hộ"
+          : e.kind === "borrow"
+            ? "Mình nợ"
+            : "Thanh toán");
+      const label =
+        rawLabel.length > 28 ? rawLabel.slice(0, 27) + "…" : rawLabel;
+
+      ctx.font = "500 13px system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = "#475569";
+      ctx.fillText(dateStr, pad + 6, y);
+      ctx.fillStyle = "#0f172a";
+      ctx.fillText(label, pad + 56, y);
+
+      const delta = entryDelta(e.kind, e.amount);
+      const amtStr = `${delta >= 0 ? "+" : "-"}${formatMoney(Math.abs(delta))}`;
+      ctx.font = "bold 13px system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = delta >= 0 ? "#15803d" : "#dc2626";
+      ctx.textAlign = "right";
+      ctx.fillText(amtStr, width - pad - 6, y);
+      ctx.textAlign = "left";
+
+      // Divider
+      ctx.strokeStyle = "#f1f5f9";
+      ctx.beginPath();
+      ctx.moveTo(pad + 6, y + 9);
+      ctx.lineTo(width - pad - 6, y + 9);
+      ctx.stroke();
+      y += 8;
+    }
+
+    // Highlighted Net Total Box
+    y += 14;
+    drawRoundedRect(ctx, pad + 4, y, width - (pad + 4) * 2, 54, 12);
+    ctx.fillStyle = net > 0 ? "#f0fdf4" : net < 0 ? "#fef2f2" : "#f8fafc";
+    ctx.fill();
+    ctx.strokeStyle = net > 0 ? "#bbf7d0" : net < 0 ? "#fecaca" : "#e2e8f0";
+    ctx.stroke();
+
+    ctx.font = "600 14px system-ui, -apple-system, sans-serif";
+    ctx.fillStyle = "#334155";
+    const totalLabel =
+      net > 0
+        ? `${issued.settlement.person_name} cần chuyển`
+        : net < 0
+          ? `Bạn cần trả ${issued.settlement.person_name}`
+          : "Tổng cấn trừ";
+    ctx.fillText(totalLabel, pad + 18, y + 32);
+
+    ctx.font = "800 19px system-ui, -apple-system, sans-serif";
+    ctx.fillStyle = net > 0 ? "#15803d" : net < 0 ? "#dc2626" : "#0f172a";
+    ctx.textAlign = "right";
+    ctx.fillText(formatMoney(Math.abs(net)), width - pad - 18, y + 33);
+    ctx.textAlign = "left";
+
+    // Framed VietQR + Bank Info Card (ONLY when net > 0)
+    y += 70;
+    if (showQr) {
+      const frameH = 372;
+      drawRoundedRect(ctx, pad + 4, y, width - (pad + 4) * 2, frameH, 14);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      if (qrImg) {
+        const qrSize = 212;
+        ctx.drawImage(qrImg, (width - qrSize) / 2, y + 14, qrSize, qrSize);
+      }
+
+      let by = y + 242;
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad + 18, by - 10);
+      ctx.lineTo(width - pad - 18, by - 10);
+      ctx.stroke();
+
+      const bankRows = [
+        ["Ngân hàng", issued.bank.bankId],
+        ["Số tài khoản", issued.bank.accountNo],
+        ["Chủ tài khoản", issued.bank.accountName],
+        ["Số tiền", formatMoney(net)],
+        ["Nội dung CK", issued.memo || `CHOT SO ${issued.settlement.id}`],
+      ];
+      for (const [k, v] of bankRows) {
+        ctx.font = "500 13px system-ui, -apple-system, sans-serif";
+        ctx.fillStyle = "#64748b";
+        ctx.fillText(k, pad + 18, by + 6);
+        ctx.font = "bold 13px system-ui, -apple-system, sans-serif";
+        ctx.fillStyle = "#0f172a";
+        ctx.textAlign = "right";
+        ctx.fillText(String(v), width - pad - 18, by + 6);
+        ctx.textAlign = "left";
+        by += 24;
+      }
+    }
+
+    // Footer
+    ctx.font = "500 11px system-ui, -apple-system, sans-serif";
+    ctx.fillStyle = "#94a3b8";
+    ctx.textAlign = "center";
+    ctx.fillText("Sổ Chi Hộ & Công Nợ • Quét mã bằng mọi app ngân hàng", width / 2, height - 20);
+    ctx.textAlign = "left";
+
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error("Không xuất được ảnh PNG"));
+        },
+        "image/png",
+        0.95,
+      );
+    });
+  }
+
+  document.getElementById("send-invoice-btn").addEventListener("click", async () => {
+    if (!state.settlePersonId || !state.settlePreview) return;
+    const btn = document.getElementById("send-invoice-btn");
+    btn.disabled = true;
+    btn.textContent = "Đang tạo phiếu & vẽ ảnh...";
+
+    try {
+      // 1. Issue snapshotted settlement
+      const issued = await apiRequest("/api/app/settlements", {
+        method: "POST",
+        json: {
+          personId: state.settlePersonId,
+          month: state.settleMonth === "all" ? null : state.settleMonth,
+        },
+      });
+      state.issuedSettlement = issued;
+      renderInvoicePreviewCard(state.settlePreview, issued);
+
+      // 2. Render crisp PNG invoice on canvas
+      const pngBlob = await renderShareableInvoicePng(issued);
+
+      // 3. Upload PNG to Worker -> Telegram sends it to user's chat
+      btn.textContent = "Đang gửi vào chat Telegram...";
+      const form = new FormData();
+      form.append("photo", pngBlob, `phieu-${issued.settlement.id}.png`);
+      await apiRequest(`/api/app/settlements/${issued.settlement.id}/send-image`, {
+        method: "POST",
+        body: form,
+      });
+
+      haptic("success");
+      document.getElementById("issued-settlement-actions").classList.remove("hidden");
+      showToast(`Đã gửi Phiếu #${issued.settlement.id} vào chat Telegram!`);
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Không gửi được phiếu");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "📤 Xuất phiếu & gửi ảnh vào chat";
+    }
+  });
+
+  document.getElementById("mark-paid-btn").addEventListener("click", async () => {
+    if (!state.issuedSettlement) return;
+    const id = state.issuedSettlement.settlement.id;
+    try {
+      const res = await apiRequest(`/api/app/settlements/${id}/pay`, { method: "POST" });
+      applyBootstrap({ balances: res.balances });
+      if (res.ok) {
+        haptic("success");
+        state.issuedSettlement = null;
+        document.getElementById("issued-settlement-actions").classList.add("hidden");
+        showToast(`Đã thanh toán Phiếu #${id}!`);
+        await loadSettlePreview();
+      } else {
+        haptic("error");
+        showToast(res.result?.reason || "Phiếu đã lỗi thời và bị huỷ, vui lòng xuất lại.");
+        state.issuedSettlement = null;
+        document.getElementById("issued-settlement-actions").classList.add("hidden");
+        await loadSettlePreview();
+      }
+    } catch (err) {
+      showToast(err.message || "Lỗi xác nhận thanh toán");
+    }
+  });
+
+  document.getElementById("void-settlement-btn").addEventListener("click", async () => {
+    if (!state.issuedSettlement) return;
+    const id = state.issuedSettlement.settlement.id;
+    try {
+      const res = await apiRequest(`/api/app/settlements/${id}/void`, { method: "POST" });
+      applyBootstrap({ balances: res.balances });
+      state.issuedSettlement = null;
+      document.getElementById("issued-settlement-actions").classList.add("hidden");
+      showToast(`Đã huỷ Phiếu #${id}`);
+      await loadSettlePreview();
+    } catch (err) {
+      showToast(err.message || "Lỗi huỷ phiếu");
+    }
+  });
+
+  // ==================== WIRE NAV & BOOT ====================
+  document.querySelectorAll(".tab-item").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic("light");
+      switchTab(btn.dataset.tab);
+    });
+  });
+
+  const cached = loadBootstrapCache();
+  if (cached) {
+    applyBootstrap(cached);
+  }
+  refreshBootstrap();
+})();

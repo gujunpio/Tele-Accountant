@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <title>Sổ Chi Hộ &amp; Công Nợ</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <div id="auth-banner" class="banner hidden" role="alert"></div>
+
+      <main class="main-content">
+        <!-- TAB 1: GHI NHANH -->
+        <section id="tab-quick" class="tab-panel active" aria-label="Ghi nhanh">
+          <div class="card amount-card">
+            <label class="field-label" for="amount-input">Số tiền (VND)</label>
+            <div class="amount-row">
+              <input
+                id="amount-input"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                placeholder="0"
+                class="amount-input"
+              />
+              <span class="amount-unit">đ</span>
+            </div>
+            <div class="chip-row quick-amount-chips">
+              <button type="button" class="chip chip-accent" data-amt-action="k000">000</button>
+              <button type="button" class="chip" data-amt-add="50000">+50k</button>
+              <button type="button" class="chip" data-amt-add="100000">+100k</button>
+              <button type="button" class="chip" data-amt-add="200000">+200k</button>
+              <button type="button" class="chip" data-amt-add="500000">+500k</button>
+              <button type="button" class="chip chip-muted" data-amt-action="clear">Xoá</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="field-label">Loại giao dịch</div>
+            <div class="kind-grid" id="kind-grid">
+              <button type="button" class="kind-btn active" data-kind="lend">
+                <span class="kind-icon">📤</span>
+                <span>Mình chi hộ</span>
+              </button>
+              <button type="button" class="kind-btn" data-kind="borrow">
+                <span class="kind-icon">📥</span>
+                <span>Mình nợ</span>
+              </button>
+              <button type="button" class="kind-btn" data-kind="payment_in">
+                <span class="kind-icon">💰</span>
+                <span>Họ trả mình</span>
+              </button>
+              <button type="button" class="kind-btn" data-kind="payment_out">
+                <span class="kind-icon">💸</span>
+                <span>Mình trả họ</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <div class="field-label">Chọn người (chọn nhiều để chia)</div>
+              <span id="selected-count" class="hint-text">0 người</span>
+            </div>
+            <div id="people-chips" class="chip-wrap"></div>
+            <div class="new-person-row">
+              <input
+                id="new-person-input"
+                type="text"
+                maxlength="60"
+                placeholder="Thêm tên mới (VD: Minh, Lan...)"
+                class="text-input"
+              />
+              <button type="button" id="add-new-person-btn" class="btn-secondary">
+                + Thêm
+              </button>
+            </div>
+          </div>
+
+          <div id="split-card" class="card hidden">
+            <div class="field-label">Cách chia tiền</div>
+            <div class="segment-row" id="split-mode-row">
+              <button type="button" class="seg-btn active" data-split="none">
+                Không chia (mỗi người)
+              </button>
+              <button type="button" class="seg-btn" data-split="equal">
+                Chia đều tổng
+              </button>
+            </div>
+            <label id="include-me-row" class="toggle-row hidden">
+              <input type="checkbox" id="include-me-checkbox" checked />
+              <span>Có tính phần của bạn</span>
+            </label>
+            <div id="split-preview" class="split-preview"></div>
+          </div>
+
+          <div class="card">
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="note-input">Ghi chú</label>
+                <input
+                  id="note-input"
+                  type="text"
+                  maxlength="200"
+                  placeholder="VD: ăn trưa, tiền cafe..."
+                  class="text-input"
+                />
+              </div>
+              <div>
+                <label class="field-label" for="date-input">Ngày</label>
+                <input id="date-input" type="date" class="text-input" />
+              </div>
+            </div>
+          </div>
+
+          <button type="button" id="save-entry-btn" class="btn-primary btn-block">
+            Lưu giao dịch
+          </button>
+        </section>
+
+        <!-- TAB 2: CÔNG NỢ -->
+        <section id="tab-debts" class="tab-panel" aria-label="Công nợ">
+          <div id="debts-list-view">
+            <div class="summary-grid" id="summary-grid">
+              <div class="summary-tile positive">
+                <span class="summary-label">Họ nợ bạn</span>
+                <strong id="sum-receivable" class="summary-val">0đ</strong>
+              </div>
+              <div class="summary-tile negative">
+                <span class="summary-label">Bạn nợ họ</span>
+                <strong id="sum-payable" class="summary-val">0đ</strong>
+              </div>
+              <div class="summary-tile neutral">
+                <span class="summary-label">Cấn trừ ròng</span>
+                <strong id="sum-net" class="summary-val">0đ</strong>
+              </div>
+            </div>
+
+            <div class="section-head">
+              <h2>Danh sách công nợ mở</h2>
+              <button type="button" id="refresh-debts-btn" class="btn-link">
+                Làm mới
+              </button>
+            </div>
+            <div id="balances-list" class="stack-list"></div>
+          </div>
+
+          <div id="person-detail-view" class="hidden">
+            <div class="detail-header">
+              <button type="button" id="back-to-debts-btn" class="btn-secondary">
+                ← Quay lại
+              </button>
+              <button type="button" id="goto-settle-btn" class="btn-primary-sm">
+                🧾 Chốt sổ
+              </button>
+            </div>
+            <div id="person-detail-hero" class="card"></div>
+            <div class="section-head">
+              <h2>Các khoản đang mở</h2>
+            </div>
+            <div id="person-open-entries" class="stack-list"></div>
+            <div id="person-closed-wrap" class="hidden">
+              <div class="section-head">
+                <h2>Đã chốt gần đây</h2>
+              </div>
+              <div id="person-closed-entries" class="stack-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: CHỐT SỔ -->
+        <section id="tab-settle" class="tab-panel" aria-label="Chốt sổ">
+          <div class="card">
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="settle-person-select">Người cần chốt</label>
+                <select id="settle-person-select" class="text-input"></select>
+              </div>
+              <div>
+                <label class="field-label" for="settle-month-select">Kỳ đối soát</label>
+                <select id="settle-month-select" class="text-input">
+                  <option value="all">Tất cả khoản mở</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div id="invoice-preview-box" class="invoice-card hidden"></div>
+          <div id="invoice-empty-box" class="empty-state hidden">
+            Chọn một người có công nợ đang mở để xem trước phiếu đối soát.
+          </div>
+
+          <div id="invoice-actions" class="action-stack hidden">
+            <button type="button" id="send-invoice-btn" class="btn-primary btn-block">
+              📤 Xuất phiếu &amp; gửi ảnh vào chat
+            </button>
+            <div id="issued-settlement-actions" class="two-col hidden">
+              <button type="button" id="mark-paid-btn" class="btn-success">
+                ✅ Đã thanh toán
+              </button>
+              <button type="button" id="void-settlement-btn" class="btn-danger">
+                ❌ Huỷ phiếu
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Bottom Navigation -->
+      <nav class="tab-bar" aria-label="Điều hướng chính">
+        <button type="button" class="tab-item active" data-tab="quick">
+          <span class="tab-icon">⚡</span>
+          <span>Ghi nhanh</span>
+        </button>
+        <button type="button" class="tab-item" data-tab="debts">
+          <span class="tab-icon">📒</span>
+          <span>Công nợ</span>
+        </button>
+        <button type="button" class="tab-item" data-tab="settle">
+          <span class="tab-icon">🧾</span>
+          <span>Chốt sổ</span>
+        </button>
+      </nav>
+
+      <!-- Edit Entry Modal -->
+      <div id="edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div class="modal-sheet">
+          <div class="row-between">
+            <h3>Sửa giao dịch</h3>
+            <button type="button" id="close-edit-modal" class="btn-link">Đóng</button>
+          </div>
+          <div class="modal-body">
+            <label class="field-label" for="edit-amount">Số tiền (VND)</label>
+            <input id="edit-amount" type="text" inputmode="numeric" class="text-input" />
+
+            <label class="field-label" for="edit-kind">Loại</label>
+            <select id="edit-kind" class="text-input">
+              <option value="lend">Mình chi hộ (họ nợ mình)</option>
+              <option value="borrow">Mình nợ họ</option>
+              <option value="payment_in">Họ trả tiền mình</option>
+              <option value="payment_out">Mình trả tiền họ</option>
+            </select>
+
+            <label class="field-label" for="edit-note">Ghi chú</label>
+            <input id="edit-note" type="text" maxlength="200" class="text-input" />
+
+            <label class="field-label" for="edit-date">Ngày</label>
+            <input id="edit-date" type="date" class="text-input" />
+          </div>
+          <button type="button" id="save-edit-btn" class="btn-primary btn-block">
+            Lưu thay đổi
+          </button>
+        </div>
+      </div>
+
+      <!-- Toast Notification (with optional Undo button) -->
+      <div id="toast" class="toast hidden" role="status" aria-live="polite">
+        <span id="toast-text"></span>
+        <button type="button" id="toast-action" class="toast-btn hidden"></button>
+      </div>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

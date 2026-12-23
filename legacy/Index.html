@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Sổ Chi Hộ & Công Nợ</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: var(--tg-theme-bg-color, #f8fafc);
+      --card: var(--tg-theme-secondary-bg-color, #ffffff);
+      --text: var(--tg-theme-text-color, #0f172a);
+      --muted: var(--tg-theme-hint-color, #64748b);
+      --primary: var(--tg-theme-button-color, #0f766e);
+      --primary-text: var(--tg-theme-button-text-color, #ffffff);
+      --border: #e2e8f0;
+      --green: #15803d;
+      --green-bg: #dcfce7;
+      --red: #b91c1c;
+      --red-bg: #fee2e2;
+      --radius: 12px;
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 0 0 80px 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .container { max-width: 720px; margin: 0 auto; padding: 12px; }
+
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .header h1 { font-size: 18px; margin: 0; font-weight: 700; }
+    .refresh-btn {
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      background: var(--card);
+      padding: 5px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 9px 6px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--primary);
+      color: var(--primary-text);
+    }
+
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+
+    .label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 15px;
+      outline: none;
+    }
+    .input:focus, select:focus { border-color: var(--primary); }
+
+    .field { margin-bottom: 12px; }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .chip {
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      cursor: pointer;
+      color: var(--text);
+    }
+    .chip:hover { border-color: var(--primary); }
+
+    .seg {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .seg-btn {
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+    }
+    .seg-btn.active-chi { background: var(--green-bg); border-color: var(--green); color: var(--green); }
+    .seg-btn.active-no { background: var(--red-bg); border-color: var(--red); color: var(--red); }
+
+    .btn {
+      width: 100%;
+      padding: 12px;
+      border: none;
+      border-radius: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      cursor: pointer;
+      background: var(--primary);
+      color: var(--primary-text);
+    }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-secondary {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-sm {
+      padding: 5px 9px;
+      font-size: 12px;
+      border-radius: 6px;
+      width: auto;
+      font-weight: 600;
+    }
+    .btn-danger { background: var(--red-bg); color: var(--red); border: 1px solid #fecaca; }
+
+    .filters {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      padding: 9px 6px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: middle;
+    }
+    th { font-size: 11px; text-transform: uppercase; color: var(--muted); }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .pos { color: var(--green); font-weight: 700; }
+    .neg { color: var(--red); font-weight: 700; }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge-chi { background: var(--green-bg); color: var(--green); }
+    .badge-no { background: var(--red-bg); color: var(--red); }
+    .badge-done { background: #e2e8f0; color: #475569; }
+
+    .tx-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+      gap: 8px;
+    }
+    .tx-row:last-child { border-bottom: none; }
+    .tx-actions { display: flex; gap: 6px; margin-top: 6px; }
+
+    .invoice-box {
+      background: #ffffff;
+      color: #0f172a;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 12px;
+    }
+    .qr-wrap { text-align: center; margin-top: 12px; }
+    .qr-wrap img { max-width: 230px; width: 100%; border-radius: 8px; border: 1px solid #e2e8f0; }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      display: none;
+      z-index: 999;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--card);
+      width: 100%;
+      max-width: 440px;
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .empty { text-align: center; color: var(--muted); padding: 20px 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>📒 Sổ Chi Hộ & Công Nợ</h1>
+      <button class="refresh-btn" onclick="loadData()">↻ Làm mới</button>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('form', this)">➕ Nhập Form</button>
+      <button class="tab-btn" onclick="switchTab('table', this)">📊 Bảng theo dõi</button>
+      <button class="tab-btn" onclick="switchTab('invoice', this)">🧾 Xuất phiếu</button>
+    </div>
+
+    <!-- TAB 1: FORM NHẬP -->
+    <div id="tab-form" class="panel active">
+      <div class="card">
+        <div class="field">
+          <label class="label">Người giao dịch</label>
+          <input id="f-nguoi" class="input" placeholder="VD: Minh, Hùng..." />
+          <div id="people-chips" class="chips"></div>
+        </div>
+
+        <div class="field">
+          <label class="label">Loại giao dịch</label>
+          <div class="seg">
+            <button type="button" id="btn-chi" class="seg-btn active-chi" onclick="setFormLoai('chi_ho')">🟢 Chi hộ (Họ nợ mình)</button>
+            <button type="button" id="btn-no" class="seg-btn" onclick="setFormLoai('no')">🔴 Nợ (Mình nợ họ)</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="label">Số tiền (hỗ trợ gõ 150k, 1.2tr)</label>
+          <input id="f-tien" class="input" placeholder="VD: 150k hoặc 150000" />
+          <div class="chips">
+            <span class="chip" onclick="quickAmt(50000)">50k</span>
+            <span class="chip" onclick="quickAmt(100000)">100k</span>
+            <span class="chip" onclick="quickAmt(200000)">200k</span>
+            <span class="chip" onclick="quickAmt(500000)">500k</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="label">Nội dung</label>
+          <input id="f-noidung" class="input" placeholder="VD: Cơm trưa, tiền cafe, vé xe..." />
+        </div>
+
+        <div class="field">
+          <label class="label">Ngày</label>
+          <input id="f-ngay" type="date" class="input" />
+        </div>
+
+        <button id="btn-submit" class="btn" onclick="submitForm()">Lưu giao dịch</button>
+      </div>
+    </div>
+
+    <!-- TAB 2: BẢNG THEO DÕI -->
+    <div id="tab-table" class="panel">
+      <div class="filters">
+        <select id="filter-month" onchange="loadData()">
+          <option value="ALL">Tất cả các tháng</option>
+        </select>
+        <select id="filter-status" onchange="loadData()">
+          <option value="chua_chot">Chưa chốt</option>
+          <option value="da_chot">Đã chốt</option>
+          <option value="ALL">Tất cả trạng thái</option>
+        </select>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong>Bảng tổng hợp theo người</strong>
+          <span id="filter-person-badge" style="font-size:12px;color:var(--primary);cursor:pointer;display:none;" onclick="clearPersonFilter()">✕ Bỏ lọc người</span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Người</th>
+                <th class="num">Chi hộ</th>
+                <th class="num">Nợ lại</th>
+                <th class="num">Cấn trừ</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="summary-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <strong id="tx-list-title">Chi tiết giao dịch</strong>
+        <div id="tx-list"></div>
+      </div>
+    </div>
+
+    <!-- TAB 3: XUẤT PHIẾU & VIETQR -->
+    <div id="tab-invoice" class="panel">
+      <div class="card">
+        <div class="filters">
+          <select id="inv-person" onchange="loadInvoice()"></select>
+          <select id="inv-month" onchange="loadInvoice()">
+            <option value="ALL">Tất cả khoản chưa chốt</option>
+          </select>
+        </div>
+        <button class="btn" onclick="loadInvoice()">Tạo phiếu đối soát</button>
+      </div>
+
+      <div id="invoice-result" style="display:none;">
+        <div class="invoice-box" id="invoice-card"></div>
+
+        <div style="display:grid;gap:8px;">
+          <button class="btn" onclick="sendFullReceiptPngToTelegram()">✈️ Gửi ảnh phiếu hoàn chỉnh về Chat Telegram</button>
+          <button class="btn btn-secondary" onclick="downloadInvoicePng()">📥 Tải ảnh phiếu (PNG) / Xem trước</button>
+          <button class="btn btn-secondary" onclick="markPersonPaid()">✅ Chốt đã thanh toán hết</button>
+        </div>
+
+        <div id="png-preview-wrap" class="card" style="display:none;margin-top:12px;text-align:center;">
+          <div class="label" style="margin-bottom:8px;">Ảnh phiếu đã tạo (nếu trình duyệt Telegram chặn tự tải, hãy bấm nút "Gửi ảnh phiếu hoàn chỉnh về Chat Telegram" rồi lưu từ chat):</div>
+          <img id="png-preview-img" style="max-width:100%;border-radius:8px;border:1px solid var(--border);" alt="Phiếu PNG" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL SỬA GIAO DỊCH -->
+  <div id="edit-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3 style="margin-top:0;">Sửa giao dịch</h3>
+      <input type="hidden" id="e-id" />
+      <div class="field">
+        <label class="label">Người</label>
+        <input id="e-nguoi" class="input" />
+      </div>
+      <div class="field">
+        <label class="label">Loại</label>
+        <select id="e-loai">
+          <option value="chi_ho">Chi hộ (Họ nợ mình)</option>
+          <option value="no">Nợ (Mình nợ họ)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="label">Số tiền (VND)</label>
+        <input id="e-tien" type="number" class="input" />
+      </div>
+      <div class="field">
+        <label class="label">Nội dung</label>
+        <input id="e-noidung" class="input" />
+      </div>
+      <div class="field">
+        <label class="label">Ngày</label>
+        <input id="e-ngay" type="date" class="input" />
+      </div>
+      <div class="field">
+        <label class="label">Trạng thái</label>
+        <select id="e-status">
+          <option value="chua_chot">Chưa chốt</option>
+          <option value="da_chot">Đã chốt</option>
+        </select>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <button class="btn btn-secondary" onclick="closeEdit()">Huỷ</button>
+        <button class="btn" onclick="saveEdit()">Lưu thay đổi</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+    }
+
+    let state = {
+      transactions: [],
+      summaries: [],
+      people: [],
+      months: [],
+      bank: {},
+      today: '',
+      formLoai: 'chi_ho',
+      selectedPersonFilter: '',
+      currentInvoice: null
+    };
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2600);
+    }
+
+    function fmt(n) {
+      return Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    }
+
+    function parseMoneyInput(raw) {
+      const s = String(raw || '').toLowerCase().replace(/\s+/g, '').replace(/,/g, '.');
+      const tr = s.match(/^(\d+(?:\.\d+)?)tr(\d+)?$/);
+      if (tr) {
+        return Math.round(parseFloat(tr[1]) * 1000000 + (tr[2] ? parseFloat('0.' + tr[2]) * 1000000 : 0));
+      }
+      if (s.endsWith('k')) return Math.round(parseFloat(s.slice(0, -1)) * 1000);
+      if (s.endsWith('m')) return Math.round(parseFloat(s.slice(0, -1)) * 1000000);
+      const n = parseFloat(s.replace(/[^\d.]/g, ''));
+      return isNaN(n) ? 0 : Math.round(n);
+    }
+
+    function switchTab(name, btn) {
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + name).classList.add('active');
+      if (btn) btn.classList.add('active');
+      if (name === 'invoice') loadInvoice();
+    }
+
+    function setFormLoai(loai) {
+      state.formLoai = loai;
+      document.getElementById('btn-chi').className = 'seg-btn' + (loai === 'chi_ho' ? ' active-chi' : '');
+      document.getElementById('btn-no').className = 'seg-btn' + (loai === 'no' ? ' active-no' : '');
+    }
+
+    function quickAmt(v) {
+      document.getElementById('f-tien').value = v;
+    }
+
+    function pickPerson(name) {
+      document.getElementById('f-nguoi').value = name;
+    }
+
+    function loadData() {
+      const m = document.getElementById('filter-month').value || 'ALL';
+      const st = document.getElementById('filter-status').value || 'chua_chot';
+      google.script.run
+        .withSuccessHandler(res => {
+          state.transactions = res.transactions || [];
+          state.summaries = res.summaries || [];
+          state.people = res.people || [];
+          state.months = res.months || [];
+          state.bank = res.bank || {};
+          state.today = res.today || '';
+
+          if (!document.getElementById('f-ngay').value && state.today) {
+            document.getElementById('f-ngay').value = state.today;
+          }
+          renderChips();
+          renderMonthOptions();
+          renderSummaryTable();
+          renderTxList();
+          renderInvoiceSelectors();
+        })
+        .withFailureHandler(err => showToast('Lỗi tải dữ liệu: ' + err.message))
+        .getDashboardData(m, st);
+    }
+
+    function renderChips() {
+      const wrap = document.getElementById('people-chips');
+      wrap.innerHTML = '';
+      state.people.slice(0, 12).forEach(p => {
+        const span = document.createElement('span');
+        span.className = 'chip';
+        span.textContent = p;
+        span.onclick = () => pickPerson(p);
+        wrap.appendChild(span);
+      });
+    }
+
+    function renderMonthOptions() {
+      ['filter-month', 'inv-month'].forEach(selId => {
+        const sel = document.getElementById(selId);
+        const cur = sel.value;
+        sel.innerHTML = selId === 'filter-month'
+          ? '<option value="ALL">Tất cả các tháng</option>'
+          : '<option value="ALL">Tất cả khoản chưa chốt</option>';
+        state.months.forEach(m => {
+          const opt = document.createElement('option');
+          opt.value = m;
+          opt.textContent = 'Tháng ' + m;
+          sel.appendChild(opt);
+        });
+        if (cur) sel.value = cur;
+      });
+    }
+
+    function renderSummaryTable() {
+      const tbody = document.getElementById('summary-tbody');
+      tbody.innerHTML = '';
+      if (state.summaries.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty">Không có dữ liệu phù hợp</td></tr>';
+        return;
+      }
+      state.summaries.forEach(s => {
+        const tr = document.createElement('tr');
+        const netClass = s.net > 0 ? 'pos' : (s.net < 0 ? 'neg' : '');
+        const netLabel = s.net > 0 ? '+' + fmt(s.net) : fmt(s.net);
+
+        tr.innerHTML = `
+          <td><strong style="cursor:pointer;text-decoration:underline;" onclick="filterByPerson('${escapeAttr(s.nguoi)}')">${escapeHtml(s.nguoi)}</strong></td>
+          <td class="num">${fmt(s.chiHo)}</td>
+          <td class="num">${fmt(s.no)}</td>
+          <td class="num ${netClass}">${netLabel}</td>
+          <td class="num"><button class="btn btn-sm" onclick="openInvoiceFor('${escapeAttr(s.nguoi)}')">Phiếu</button></td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function filterByPerson(name) {
+      state.selectedPersonFilter = name;
+      document.getElementById('filter-person-badge').style.display = 'inline';
+      renderTxList();
+    }
+
+    function clearPersonFilter() {
+      state.selectedPersonFilter = '';
+      document.getElementById('filter-person-badge').style.display = 'none';
+      renderTxList();
+    }
+
+    function renderTxList() {
+      const wrap = document.getElementById('tx-list');
+      const title = document.getElementById('tx-list-title');
+      const items = state.selectedPersonFilter
+        ? state.transactions.filter(t => t.nguoi === state.selectedPersonFilter)
+        : state.transactions;
+
+      title.textContent = state.selectedPersonFilter
+        ? `Chi tiết: ${state.selectedPersonFilter} (${items.length})`
+        : `Chi tiết giao dịch (${items.length})`;
+
+      if (items.length === 0) {
+        wrap.innerHTML = '<div class="empty">Chưa có giao dịch nào</div>';
+        return;
+      }
+
+      wrap.innerHTML = items.map(t => {
+        const badge = t.loai === 'no'
+          ? '<span class="badge badge-no">Nợ</span>'
+          : '<span class="badge badge-chi">Chi hộ</span>';
+        const doneBadge = t.trangThai === 'da_chot'
+          ? ' <span class="badge badge-done">Đã chốt</span>' : '';
+        const amtClass = t.loai === 'no' ? 'neg' : 'pos';
+        const sign = t.loai === 'no' ? '-' : '+';
+
+        return `
+          <div class="tx-row">
+            <div>
+              <div><strong>${escapeHtml(t.nguoi)}</strong> ${badge}${doneBadge}</div>
+              <div style="color:var(--muted);font-size:12px;">${escapeHtml(t.ngay)} • ${escapeHtml(t.noiDung || 'Không ghi chú')}</div>
+              <div class="tx-actions">
+                <button class="btn btn-sm btn-secondary" onclick="openEdit('${escapeAttr(t.id)}')">Sửa</button>
+                <button class="btn btn-sm btn-danger" onclick="deleteTx('${escapeAttr(t.id)}')">Xoá</button>
+              </div>
+            </div>
+            <div class="num ${amtClass}" style="font-size:15px;">${sign}${fmt(t.soTien)} đ</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function submitForm() {
+      const nguoi = document.getElementById('f-nguoi').value.trim();
+      const soTien = parseMoneyInput(document.getElementById('f-tien').value);
+      const noiDung = document.getElementById('f-noidung').value.trim();
+      const ngay = document.getElementById('f-ngay').value || state.today;
+
+      if (!nguoi) return showToast('Vui lòng nhập tên người');
+      if (!soTien || soTien <= 0) return showToast('Số tiền không hợp lệ');
+
+      const btn = document.getElementById('btn-submit');
+      btn.disabled = true;
+      btn.textContent = 'Đang lưu...';
+
+      google.script.run
+        .withSuccessHandler(() => {
+          btn.disabled = false;
+          btn.textContent = 'Lưu giao dịch';
+          document.getElementById('f-tien').value = '';
+          document.getElementById('f-noidung').value = '';
+          showToast('Đã lưu giao dịch!');
+          loadData();
+        })
+        .withFailureHandler(err => {
+          btn.disabled = false;
+          btn.textContent = 'Lưu giao dịch';
+          showToast('Lỗi: ' + err.message);
+        })
+        .addTransactionFromUI({ nguoi, loai: state.formLoai, soTien, noiDung, ngay });
+    }
+
+    function openEdit(id) {
+      const t = state.transactions.find(x => x.id === id);
+      if (!t) return;
+      document.getElementById('e-id').value = t.id;
+      document.getElementById('e-nguoi').value = t.nguoi;
+      document.getElementById('e-loai').value = t.loai;
+      document.getElementById('e-tien').value = t.soTien;
+      document.getElementById('e-noidung').value = t.noiDung;
+      document.getElementById('e-ngay').value = t.ngay;
+      document.getElementById('e-status').value = t.trangThai;
+      document.getElementById('edit-modal').classList.add('open');
+    }
+
+    function closeEdit() {
+      document.getElementById('edit-modal').classList.remove('open');
+    }
+
+    function saveEdit() {
+      const id = document.getElementById('e-id').value;
+      const patch = {
+        nguoi: document.getElementById('e-nguoi').value.trim(),
+        loai: document.getElementById('e-loai').value,
+        soTien: Number(document.getElementById('e-tien').value),
+        noiDung: document.getElementById('e-noidung').value.trim(),
+        ngay: document.getElementById('e-ngay').value,
+        trangThai: document.getElementById('e-status').value,
+      };
+      google.script.run
+        .withSuccessHandler(() => {
+          closeEdit();
+          showToast('Đã cập nhật!');
+          loadData();
+        })
+        .withFailureHandler(err => showToast('Lỗi: ' + err.message))
+        .updateTransactionFromUI(id, patch);
+    }
+
+    function deleteTx(id) {
+      if (!confirm('Xoá giao dịch này?')) return;
+      google.script.run
+        .withSuccessHandler(() => {
+          showToast('Đã xoá!');
+          loadData();
+        })
+        .withFailureHandler(err => showToast('Lỗi: ' + err.message))
+        .deleteTransactionFromUI(id);
+    }
+
+    function renderInvoiceSelectors() {
+      const sel = document.getElementById('inv-person');
+      const cur = sel.value;
+      sel.innerHTML = '';
+      state.people.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p;
+        opt.textContent = p;
+        sel.appendChild(opt);
+      });
+      if (cur && state.people.includes(cur)) sel.value = cur;
+    }
+
+    function openInvoiceFor(person) {
+      const tabBtn = document.querySelectorAll('.tab-btn')[2];
+      document.getElementById('inv-person').value = person;
+      switchTab('invoice', tabBtn);
+    }
+
+    function loadInvoice() {
+      const person = document.getElementById('inv-person').value;
+      const month = document.getElementById('inv-month').value || 'ALL';
+      if (!person) return;
+
+      google.script.run
+        .withSuccessHandler(bundle => {
+          state.currentInvoice = bundle;
+          const wrap = document.getElementById('invoice-result');
+          const card = document.getElementById('invoice-card');
+          wrap.style.display = 'block';
+
+          if (!bundle.items || bundle.items.length === 0) {
+            card.innerHTML = `<div class="empty">Không có khoản chưa chốt nào của <b>${escapeHtml(person)}</b>.</div>`;
+            return;
+          }
+
+          const rows = bundle.items.map(it => {
+            const sign = it.loai === 'no' ? '-' : '+';
+            const cls = it.loai === 'no' ? 'neg' : 'pos';
+            return `<tr>
+              <td>${escapeHtml(it.ngay.slice(5))}</td>
+              <td>${escapeHtml(it.noiDung || '-')}</td>
+              <td class="num ${cls}">${sign}${fmt(it.soTien)}</td>
+            </tr>`;
+          }).join('');
+
+          const netHtml = bundle.net > 0
+            ? `<div style="font-size:17px;font-weight:800;color:#15803d;margin-top:8px;">Cần thanh toán: ${fmt(bundle.net)} đ</div>`
+            : (bundle.net < 0
+              ? `<div style="font-size:17px;font-weight:800;color:#b91c1c;margin-top:8px;">Mình cần trả lại: ${fmt(-bundle.net)} đ</div>`
+              : `<div style="font-size:16px;font-weight:700;margin-top:8px;">Đã cân bằng (0 đ)</div>`);
+
+          const bankHtml = (bundle.net > 0 && bundle.bank && bundle.bank.accountNo)
+            ? `<div style="margin-top:8px;padding:8px;background:#f1f5f9;border-radius:8px;font-size:13px;">
+                 <div><strong>Ngân hàng:</strong> ${escapeHtml(bundle.bank.bankId)}</div>
+                 <div><strong>Số TK:</strong> ${escapeHtml(bundle.bank.accountNo)}</div>
+                 <div><strong>Chủ TK:</strong> ${escapeHtml(bundle.bank.accountName || '')}</div>
+               </div>`
+            : '';
+
+          const qrImgSrc = bundle.qrBase64 || bundle.qrUrl;
+          const qrHtml = (bundle.net > 0 && qrImgSrc)
+            ? `<div class="qr-wrap"><img id="qr-img" src="${qrImgSrc}" alt="VietQR" /></div>`
+            : '';
+
+          card.innerHTML = `
+            <div style="text-align:center;border-bottom:1px dashed #cbd5e1;padding-bottom:10px;margin-bottom:10px;">
+              <div style="font-size:12px;color:#64748b;font-weight:700;">PHIẾU ĐỐI SOÁT CHI HỘ</div>
+              <div style="font-size:18px;font-weight:800;margin-top:2px;">${escapeHtml(bundle.personName)} • ${escapeHtml(bundle.monthLabel)}</div>
+            </div>
+            <table>
+              <thead><tr><th>Ngày</th><th>Nội dung</th><th class="num">Số tiền</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+            <div style="border-top:1px dashed #cbd5e1;margin-top:10px;padding-top:10px;font-size:13px;">
+              <div>Tổng chi hộ: <strong>${fmt(bundle.chiHo)} đ</strong> | Tổng nợ lại: <strong>${fmt(bundle.no)} đ</strong></div>
+              ${netHtml}
+              ${bankHtml}
+            </div>
+            ${qrHtml}
+          `;
+        })
+        .withFailureHandler(err => showToast('Lỗi tạo phiếu: ' + err.message))
+        .getInvoiceBundle(person, month);
+    }
+
+    function sendInvoiceViaTelegram() {
+      if (!state.currentInvoice) return;
+      const chatId = tg && tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user.id : '';
+      google.script.run
+        .withSuccessHandler(() => showToast('Đã gửi phiếu + QR về chat Telegram!'))
+        .withFailureHandler(err => showToast('Lỗi gửi Telegram: ' + err.message))
+        .sendInvoiceToTelegramFromUI(state.currentInvoice.personName, document.getElementById('inv-month').value, chatId);
+    }
+
+    function markPersonPaid() {
+      if (!state.currentInvoice) return;
+      const p = state.currentInvoice.personName;
+      const m = document.getElementById('inv-month').value;
+      if (!confirm(`Đánh dấu tất cả khoản chưa chốt của ${p} là Đã thanh toán?`)) return;
+      google.script.run
+        .withSuccessHandler(cnt => {
+          showToast(`Đã chốt ${cnt} khoản!`);
+          loadData();
+          loadInvoice();
+        })
+        .withFailureHandler(err => showToast('Lỗi: ' + err.message))
+        .settlePersonFromUI(p, m);
+    }
+
+    function renderReceiptCanvasDataUrl(callback) {
+      const b = state.currentInvoice;
+      if (!b || !b.items || b.items.length === 0) return;
+
+      const width = 760;
+      const rowH = 38;
+      const qrSize = (b.net > 0 && b.qrBase64) ? 280 : 0;
+      const height = 270 + b.items.length * rowH + (qrSize ? qrSize + 110 : 70);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.fillStyle = '#0f766e';
+      ctx.fillRect(0, 0, width, 96);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 26px sans-serif';
+      ctx.fillText('PHIẾU ĐỐI SOÁT THANH TOÁN', 32, 46);
+      ctx.font = '18px sans-serif';
+      ctx.fillText(`Người nhận: ${b.personName}   •   Kỳ: ${b.monthLabel}`, 32, 76);
+
+      let y = 136;
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'bold 16px sans-serif';
+      ctx.fillText('Ngày', 32, y);
+      ctx.fillText('Nội dung', 140, y);
+      ctx.textAlign = 'right';
+      ctx.fillText('Số tiền (đ)', width - 32, y);
+      ctx.textAlign = 'left';
+      y += 14;
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.beginPath(); ctx.moveTo(32, y); ctx.lineTo(width - 32, y); ctx.stroke();
+      y += 28;
+
+      ctx.font = '17px sans-serif';
+      b.items.forEach(it => {
+        ctx.fillStyle = '#475569';
+        ctx.fillText(it.ngay.slice(5), 32, y);
+        ctx.fillStyle = '#0f172a';
+        const desc = (it.noiDung || '-').slice(0, 38);
+        ctx.fillText(desc, 140, y);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = it.loai === 'no' ? '#b91c1c' : '#15803d';
+        ctx.fillText((it.loai === 'no' ? '-' : '+') + fmt(it.soTien), width - 32, y);
+        ctx.textAlign = 'left';
+        y += rowH;
+      });
+
+      y += 8;
+      ctx.strokeStyle = '#94a3b8';
+      ctx.beginPath(); ctx.moveTo(32, y); ctx.lineTo(width - 32, y); ctx.stroke();
+      y += 34;
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '17px sans-serif';
+      ctx.fillText(`Tổng chi hộ: ${fmt(b.chiHo)} đ   |   Tổng nợ lại: ${fmt(b.no)} đ`, 32, y);
+      y += 38;
+
+      ctx.font = 'bold 24px sans-serif';
+      if (b.net > 0) {
+        ctx.fillStyle = '#15803d';
+        ctx.fillText(`CẦN THANH TOÁN: ${fmt(b.net)} đ`, 32, y);
+      } else if (b.net < 0) {
+        ctx.fillStyle = '#b91c1c';
+        ctx.fillText(`MÌNH CẦN TRẢ LẠI: ${fmt(-b.net)} đ`, 32, y);
+      } else {
+        ctx.fillStyle = '#0f172a';
+        ctx.fillText('ĐÃ CÂN BẰNG: 0 đ', 32, y);
+      }
+
+      if (qrSize && b.qrBase64) {
+        y += 34;
+        ctx.fillStyle = '#334155';
+        ctx.font = '16px sans-serif';
+        ctx.fillText(`STK: ${b.bank.bankId} - ${b.bank.accountNo} (${b.bank.accountName || ''})`, 32, y);
+        const img = new Image();
+        img.onload = () => {
+          ctx.drawImage(img, (width - qrSize) / 2, y + 18, qrSize, qrSize);
+          callback(canvas.toDataURL('image/png'), b);
+        };
+        img.onerror = () => {
+          callback(canvas.toDataURL('image/png'), b);
+        };
+        img.src = b.qrBase64;
+      } else {
+        callback(canvas.toDataURL('image/png'), b);
+      }
+    }
+
+    function sendFullReceiptPngToTelegram() {
+      if (!state.currentInvoice) return;
+      showToast('Đang tạo ảnh phiếu và gửi vào Telegram...');
+      const chatId = tg && tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user.id : '';
+      renderReceiptCanvasDataUrl((dataUrl, b) => {
+        google.script.run
+          .withSuccessHandler(() => showToast('Đã gửi ảnh phiếu PNG vào chat Telegram!'))
+          .withFailureHandler(err => showToast('Lỗi gửi ảnh: ' + err.message))
+          .sendReceiptPngToTelegramFromUI(b.personName, b.monthLabel, dataUrl, chatId);
+      });
+    }
+
+    function downloadInvoicePng() {
+      renderReceiptCanvasDataUrl((dataUrl, b) => {
+        const prevWrap = document.getElementById('png-preview-wrap');
+        const prevImg = document.getElementById('png-preview-img');
+        if (prevWrap && prevImg) {
+          prevImg.src = dataUrl;
+          prevWrap.style.display = 'block';
+        }
+        const link = document.createElement('a');
+        link.download = `phieu-${b.personName}-${b.monthLabel}.png`;
+        link.href = dataUrl;
+        link.click();
+      });
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      })[c]);
+    }
+    function escapeAttr(s) {
+      return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    }
+
+    loadData();
+  </script>
+</body>
+</html>

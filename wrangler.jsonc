@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "accountant-tele",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-04-01",
+  "observability": {
+    "enabled": true
+  },
+  // Explicit placement in Singapore (closest to APAC D1 & Vietnam, and avoids Gemini's HKG geo-block).
+  "placement": {
+    "region": "gcp:asia-southeast1"
+  },
+  "vars": {
+    "GEMINI_MODEL": "gemini-3.1-flash-lite",
+    "OPENROUTER_MODEL": "google/gemini-2.5-flash-lite",
+    "AI_PRIMARY_PROVIDER": "openrouter",
+    "AI_TIMEOUT_MS": "8000",
+    "WORKER_URL": "https://accountant-tele.mkt-kos.workers.dev"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "accountant-tele-db",
+      "database_id": "0d53b419-fc55-44de-9e7e-11b490485efe",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  // Weekly CSV backup sent to Telegram every Monday at 08:00 Asia/Ho_Chi_Minh (01:00 UTC).
+  "triggers": {
+    "crons": ["0 1 * * 1"]
+  }
+}
