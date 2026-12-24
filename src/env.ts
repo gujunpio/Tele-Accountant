@@ -13,6 +13,7 @@ export interface Env {
   BANK_ID?: string;
   BANK_ACCOUNT_NO?: string;
   BANK_ACCOUNT_NAME?: string;
+  STATIC_QR_FILE_ID?: string;
   WORKER_URL?: string;
 }
 

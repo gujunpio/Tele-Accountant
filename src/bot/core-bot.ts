@@ -32,6 +32,7 @@ import {
   voidSettlement,
 } from "../db/settlements";
 import type { Env } from "../env";
+import { getStaticQrPageUrl } from "../api/static-qr";
 import {
   formatPeriodLabel,
   getBankConfig,
@@ -1085,7 +1086,7 @@ export async function createCoreBot(
         }
 
         const bank = getBankConfig(env);
-        const invoice = renderInvoice(detail, bank);
+        const invoice = renderInvoice(detail, bank, getStaticQrPageUrl(env));
 
         await ctx.answerCallbackQuery({
           text: `Đã tạo phiếu #${detail.settlement.id}`,

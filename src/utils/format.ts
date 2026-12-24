@@ -15,6 +15,15 @@ export function todayInVietnam(now: Date = new Date()): string {
 }
 
 /**
+ * Capitalize the first character of a Vietnamese sentence/note cleanly.
+ */
+export function capitalizeSentence(input: string): string {
+  const s = input.trim();
+  if (!s) return "";
+  return s.charAt(0).toLocaleUpperCase("vi-VN") + s.slice(1);
+}
+
+/**
  * Format integer VND with dot thousands separator and "đ" suffix (e.g. 75.000đ).
  */
 export function formatVnd(amount: number): string {

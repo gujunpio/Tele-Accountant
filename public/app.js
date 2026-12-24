@@ -79,6 +79,49 @@
     return y === curYear ? `${d}/${m}` : `${d}/${m}/${y}`;
   }
 
+  function capitalizeSentence(text) {
+    const s = String(text || "").trim();
+    if (!s) return "";
+    return s.charAt(0).toLocaleUpperCase("vi-VN") + s.slice(1);
+  }
+
+  function defaultKindLabel(kind) {
+    switch (kind) {
+      case "lend":
+        return "Chi hộ";
+      case "borrow":
+        return "Mình nợ";
+      case "payment_in":
+        return "Họ đã trả";
+      case "payment_out":
+        return "Mình đã trả";
+      default:
+        return "Giao dịch";
+    }
+  }
+
+  function entryDisplayTitle(entry) {
+    return entry.note && entry.note.trim()
+      ? capitalizeSentence(entry.note)
+      : defaultKindLabel(entry.kind);
+  }
+
+  function entryRoleSubtitle(entry) {
+    const name = entry.person_name || "";
+    switch (entry.kind) {
+      case "lend":
+        return `${name} nợ bạn`;
+      case "borrow":
+        return `Bạn nợ ${name}`;
+      case "payment_in":
+        return `${name} đã trả bạn`;
+      case "payment_out":
+        return `Bạn đã trả ${name}`;
+      default:
+        return defaultKindLabel(entry.kind);
+    }
+  }
+
   function entryDelta(kind, amount) {
     if (kind === "lend" || kind === "payment_out") return amount;
     return -amount;
@@ -738,13 +781,40 @@
   function renderPersonDetail(data) {
     const hero = document.getElementById("person-detail-hero");
     hero.textContent = "";
-    hero.appendChild(el("div", "person-name", data.person.name));
-    hero.appendChild(
-      el("div", "person-sub", plainBalanceText(data.person.name, data.totals.net)),
-    );
 
     const openEntries = data.entries.filter((e) => !e.settlement_id);
     const closedEntries = data.entries.filter((e) => Boolean(e.settlement_id));
+
+    const heroRow = el("div", "person-hero-row");
+    const heroLeft = el("div");
+    heroLeft.appendChild(el("div", "person-hero-name", data.person.name));
+
+    const net = data.totals.net;
+    const statusLabel =
+      net > 0
+        ? `${data.person.name} đang nợ bạn`
+        : net < 0
+          ? `Bạn đang nợ ${data.person.name}`
+          : "Đã cân bằng công nợ";
+    heroLeft.appendChild(
+      el(
+        "div",
+        "person-hero-sub",
+        `${statusLabel} • ${openEntries.length} khoản đang mở`,
+      ),
+    );
+    heroRow.appendChild(heroLeft);
+
+    const amtClass =
+      net > 0
+        ? "person-hero-amount pos"
+        : net < 0
+          ? "person-hero-amount neg"
+          : "person-hero-amount";
+    const amtText =
+      net > 0 ? `+${formatMoney(net)}` : net < 0 ? `-${formatMoney(-net)}` : "0đ";
+    heroRow.appendChild(el("div", amtClass, amtText));
+    hero.appendChild(heroRow);
 
     const openContainer = document.getElementById("person-open-entries");
     openContainer.textContent = "";
@@ -770,17 +840,32 @@
   }
 
   function buildEntryCard(entry, editable) {
-    const card = el("div", "entry-card");
-    const top = el("div", "entry-top");
-    top.appendChild(
-      el("strong", "", plainEntryText(entry.person_name, entry.kind, entry.amount)),
-    );
-    top.appendChild(el("span", "hint-text", formatDateShort(entry.entry_date)));
-    card.appendChild(top);
+    const delta = entryDelta(entry.kind, entry.amount);
+    const isPos = delta >= 0;
+    const cardClass = editable
+      ? `entry-card ${isPos ? "pos" : "neg"}`
+      : "entry-card settled";
+    const card = el("div", cardClass);
 
-    if (entry.note) {
-      card.appendChild(el("div", "person-sub", entry.note));
+    const top = el("div", "entry-top");
+
+    // Left: bold capitalized content title + muted subtitle (date • direction)
+    const info = el("div", "entry-info");
+    info.appendChild(el("div", "entry-title", entryDisplayTitle(entry)));
+
+    const subParts = [formatDateShort(entry.entry_date), entryRoleSubtitle(entry)];
+    if (!editable && entry.settlement_id) {
+      subParts.push(`Đã chốt #${entry.settlement_id}`);
     }
+    info.appendChild(el("div", "entry-sub", subParts.join(" • ")));
+    top.appendChild(info);
+
+    // Right: prominent color-coded amount (green for +, red for -)
+    const amtText = `${isPos ? "+" : "-"}${formatMoney(Math.abs(delta))}`;
+    top.appendChild(
+      el("div", `entry-amount ${isPos ? "pos" : "neg"}`, amtText),
+    );
+    card.appendChild(top);
 
     const actions = el("div", "entry-actions");
 
@@ -807,8 +892,6 @@
 
       actions.appendChild(editBtn);
       actions.appendChild(delBtn);
-    } else {
-      card.appendChild(el("div", "hint-text", `Đã chốt (Phiếu #${entry.settlement_id})`));
     }
 
     card.appendChild(actions);
@@ -1056,19 +1139,26 @@
 
     for (const e of data.entries) {
       const row = el("div", "invoice-line");
+      const info = el("div", "invoice-line-info");
       const photoMark = e.photo_file_id ? " 📎" : "";
-      const left = el(
-        "div",
-        "",
-        `${formatDateShort(e.entry_date)} • ${e.note || (e.kind === "lend" ? "Chi hộ" : e.kind === "borrow" ? "Mình nợ" : "Thanh toán")}${photoMark}`,
+      info.appendChild(
+        el("div", "invoice-line-title", `${entryDisplayTitle(e)}${photoMark}`),
       );
+      info.appendChild(
+        el(
+          "div",
+          "invoice-line-sub",
+          `${formatDateShort(e.entry_date)} • ${entryRoleSubtitle(e)}`,
+        ),
+      );
+
       const delta = entryDelta(e.kind, e.amount);
       const right = el(
         "strong",
         delta >= 0 ? "amount-badge pos" : "amount-badge neg",
         `${delta >= 0 ? "+" : "-"}${formatMoney(Math.abs(delta))}`,
       );
-      row.appendChild(left);
+      row.appendChild(info);
       row.appendChild(right);
       body.appendChild(row);
     }
@@ -1095,7 +1185,7 @@
       img.alt = "Mã VietQR thanh toán";
       const proxyQ = new URLSearchParams({
         amount: String(net),
-        memo: memo || "CHOT SO",
+        memo: memo || "Chuyen khoan",
         initData: getInitData(),
       });
       img.src = `/api/app/qr-proxy?${proxyQ.toString()}`;
@@ -1107,7 +1197,7 @@
         ["Số tài khoản", data.bank.accountNo],
         ["Chủ tài khoản", data.bank.accountName],
         ["Số tiền", formatMoney(net)],
-        ["Nội dung CK", memo || "CHOT SO"],
+        ["Nội dung CK", memo || "Chuyen khoan"],
       ];
       for (const [k, v] of rows) {
         const br = el("div", "bank-row");
@@ -1161,7 +1251,7 @@
     if (showQr) {
       const proxyQ = new URLSearchParams({
         amount: String(net),
-        memo: issued.memo || `CHOT SO ${issued.settlement.id}`,
+        memo: issued.memo || "Chuyen khoan",
         initData: getInitData(),
       });
       try {
@@ -1172,7 +1262,7 @@
     }
 
     const headerH = 92;
-    const rowH = 34;
+    const rowH = 44;
     const listH = Math.max(1, entries.length) * rowH + 28;
     const totalsH = 74;
     const qrSectionH = showQr ? 395 : 24;
@@ -1228,39 +1318,35 @@
     y += 16;
 
     for (const e of entries) {
-      y += rowH - 8;
-      const dateStr = formatDateShort(e.entry_date);
-      const rawLabel =
-        e.note ||
-        (e.kind === "lend"
-          ? "Chi hộ"
-          : e.kind === "borrow"
-            ? "Mình nợ"
-            : "Thanh toán");
+      y += 20;
+      const rawLabel = entryDisplayTitle(e);
       const label =
-        rawLabel.length > 28 ? rawLabel.slice(0, 27) + "…" : rawLabel;
+        rawLabel.length > 30 ? rawLabel.slice(0, 29) + "…" : rawLabel;
+      const subLabel = `${formatDateShort(e.entry_date)} • ${entryRoleSubtitle(e)}`;
 
-      ctx.font = "500 13px system-ui, -apple-system, sans-serif";
-      ctx.fillStyle = "#475569";
-      ctx.fillText(dateStr, pad + 6, y);
+      ctx.font = "bold 14px system-ui, -apple-system, sans-serif";
       ctx.fillStyle = "#0f172a";
-      ctx.fillText(label, pad + 56, y);
+      ctx.fillText(label, pad + 6, y);
+
+      ctx.font = "500 11.5px system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = "#64748b";
+      ctx.fillText(subLabel, pad + 6, y + 15);
 
       const delta = entryDelta(e.kind, e.amount);
       const amtStr = `${delta >= 0 ? "+" : "-"}${formatMoney(Math.abs(delta))}`;
-      ctx.font = "bold 13px system-ui, -apple-system, sans-serif";
+      ctx.font = "bold 14.5px system-ui, -apple-system, sans-serif";
       ctx.fillStyle = delta >= 0 ? "#15803d" : "#dc2626";
       ctx.textAlign = "right";
-      ctx.fillText(amtStr, width - pad - 6, y);
+      ctx.fillText(amtStr, width - pad - 6, y + 6);
       ctx.textAlign = "left";
 
       // Divider
       ctx.strokeStyle = "#f1f5f9";
       ctx.beginPath();
-      ctx.moveTo(pad + 6, y + 9);
-      ctx.lineTo(width - pad - 6, y + 9);
+      ctx.moveTo(pad + 6, y + 23);
+      ctx.lineTo(width - pad - 6, y + 23);
       ctx.stroke();
-      y += 8;
+      y += 24;
     }
 
     // Highlighted Net Total Box
@@ -1316,7 +1402,7 @@
         ["Số tài khoản", issued.bank.accountNo],
         ["Chủ tài khoản", issued.bank.accountName],
         ["Số tiền", formatMoney(net)],
-        ["Nội dung CK", issued.memo || `CHOT SO ${issued.settlement.id}`],
+        ["Nội dung CK", issued.memo || "Chuyen khoan"],
       ];
       for (const [k, v] of bankRows) {
         ctx.font = "500 13px system-ui, -apple-system, sans-serif";

@@ -24,6 +24,7 @@ import {
   voidSettlement,
 } from "../db/settlements";
 import type { Env } from "../env";
+import { getStaticQrPageUrl } from "./static-qr";
 import {
   buildInvoiceKeyboard,
   buildTelegramQrPhotoUrl,
@@ -585,7 +586,7 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
     const totals = computeTotals(entries);
     const bank = getBankConfig(c.env);
     const previewMemo =
-      totals.net > 0 ? buildTransferMemo(0, person.name, month).replace("CHOT SO 0 ", "CHOT SO ") : null;
+      totals.net > 0 ? buildTransferMemo(person.name, bank) : null;
 
     return c.json({
       ok: true,
@@ -634,11 +635,7 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
     const bank = getBankConfig(c.env);
     const memo =
       detail.settlement.net > 0
-        ? buildTransferMemo(
-            detail.settlement.id,
-            detail.settlement.person_name,
-            detail.settlement.month,
-          )
+        ? buildTransferMemo(detail.settlement.person_name, bank)
         : null;
 
     return c.json(
@@ -666,7 +663,10 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
       return c.json({ ok: false, error: "Bank not configured" }, 400);
     }
     const amount = Number(c.req.query("amount"));
-    const memo = (c.req.query("memo") ?? "CHOT SO").slice(0, 50);
+    const memo = (c.req.query("memo") ?? buildTransferMemo("", bank)).slice(
+      0,
+      50,
+    );
     if (!Number.isFinite(amount) || amount <= 0) {
       return c.json({ ok: false, error: "Invalid amount" }, 400);
     }
@@ -718,11 +718,17 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
           ? `Bạn cần trả <b>${escapeHtml(s.person_name)}</b> <b>${formatVnd(-s.net)}</b>`
           : `Đã cân bằng <b>0đ</b>`;
 
-    const caption = [
+    const staticQrUrl = s.net > 0 ? getStaticQrPageUrl(c.env) : null;
+    const captionLines = [
       `🧾 <b>Phiếu đối soát #${s.id}</b> — ${escapeHtml(formatPeriodLabel(s.month))}`,
       `💰 ${summaryLine}`,
-      "<i>(Bạn có thể chuyển tiếp ảnh này cho người nhận)</i>",
-    ].join("\n");
+    ];
+    if (staticQrUrl) {
+      captionLines.push(
+        `💡 Muốn chuyển số tiền khác? <a href="${escapeHtml(staticQrUrl)}">Tải mã QR tĩnh tại đây</a>`,
+      );
+    }
+    const caption = captionLines.join("\n");
 
     const tgForm = new FormData();
     tgForm.append("chat_id", chatId);

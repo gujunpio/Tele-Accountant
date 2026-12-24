@@ -1,6 +1,6 @@
 import type { Transformer } from "grammy";
 import type { Update } from "grammy/types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BotInfo } from "../src/bot/core-bot";
 import {
   getEntriesByIds,
@@ -237,17 +237,17 @@ describe("Phase 2 VietQR URL & invoice rendering", () => {
     );
     expect(renderedNam.qrUrl).toContain("amount=75000");
     expect(renderedNam.qrUrl).toContain("accountName=NGUYEN+VAN+A");
-    expect(renderedNam.memo).toContain(`CHOT SO ${namInv!.settlement.id}`);
+    expect(renderedNam.memo).toBe("Nam - Chuyen khoan cho A");
     expect(renderedNam.splitRequired).toBe(false);
 
     // Direct URL builder check
     const directUrl = buildVietQrUrl({
       bank: BANK,
       amount: 75000,
-      memo: "CHOT SO 1 NAM",
+      memo: "Nam - Chuyen khoan cho A",
     });
     expect(directUrl).toBe(
-      "https://img.vietqr.io/image/VCB-0123456789-compact2.png?amount=75000&addInfo=CHOT+SO+1+NAM&accountName=NGUYEN+VAN+A",
+      "https://img.vietqr.io/image/VCB-0123456789-compact2.png?amount=75000&addInfo=Nam+-+Chuyen+khoan+cho+A&accountName=NGUYEN+VAN+A",
     );
 
     // net < 0 MUST NOT include user's QR
@@ -408,5 +408,67 @@ describe("Phase 2 VietQR URL & invoice rendering", () => {
     expect(editCaption).toBeDefined();
     expect(String(editCaption?.payload.caption)).toContain("ĐÃ THANH TOÁN");
     expect(await getOpenBalances(db)).toHaveLength(0);
+  });
+
+  it("serves public /qr viewer, /qr/image, /qr/download and includes static QR link on net > 0 invoices", async () => {
+    const { db } = createSqliteD1();
+    const { person: nam } = await getOrCreatePerson(db, "Nam");
+    await insertEntries(db, [
+      {
+        person_id: nam.id,
+        person_name: nam.name,
+        kind: "lend",
+        amount: 100000,
+        note: "cơm",
+        entry_date: "2026-12-24",
+        photo_file_id: null,
+        source_update_id: 500,
+      },
+    ]);
+
+    const inv = await issueSettlement(db, nam.id, null);
+    const rendered = renderInvoice(
+      inv!,
+      BANK,
+      "https://example.workers.dev/qr",
+    );
+    expect(rendered.fullTextHtml).toContain("https://example.workers.dev/qr");
+    expect(rendered.shortCaptionHtml).toContain("https://example.workers.dev/qr");
+
+    const fakeJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/getFile?")) {
+        return new Response(
+          JSON.stringify({ ok: true, result: { file_path: "photos/static_qr.jpg" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/file/bot")) {
+        return new Response(fakeJpg, {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const env: Env = {
+      DB: db,
+      TELEGRAM_BOT_TOKEN: "123:ABC",
+      TELEGRAM_WEBHOOK_SECRET: "sec",
+      STATIC_QR_FILE_ID: "static_qr_fid_123",
+      WORKER_URL: "https://example.workers.dev",
+    };
+    const app = createApp({ fetchImpl: mockFetch });
+
+    const pageRes = await app.request("/qr", {}, env);
+    expect(pageRes.status).toBe(200);
+    expect(await pageRes.text()).toContain("/qr/download");
+
+    const dlRes = await app.request("/qr/download", {}, env);
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(dlRes.headers.get("Content-Disposition")).toContain("attachment");
   });
 });

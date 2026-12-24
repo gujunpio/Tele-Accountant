@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Update } from "grammy/types";
 import { runSpikeAi } from "./ai/spike";
 import { createMiniAppRouter } from "./api/miniapp";
+import { createStaticQrRouter } from "./api/static-qr";
 import { createCoreBot, type CreateCoreBotOptions } from "./bot/core-bot";
 import { createDraft } from "./db/ledger";
 import { markUpdateProcessed, pingD1 } from "./db/updates";
@@ -50,6 +51,13 @@ export function createApp(options: AppOptions = {}) {
     createMiniAppRouter({
       fetchImpl: options.fetchImpl,
       now: options.botOptions?.now,
+    }),
+  );
+
+  app.route(
+    "/qr",
+    createStaticQrRouter({
+      fetchImpl: options.fetchImpl,
     }),
   );
 

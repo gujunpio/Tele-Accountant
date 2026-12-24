@@ -2,7 +2,12 @@ import { InlineKeyboard } from "grammy";
 import type { SettlementDetail } from "../db/settlements";
 import type { Env } from "../env";
 import { normalizeName } from "../ledger/names";
-import { entryNetDelta, formatDateShort, formatVnd } from "../utils/format";
+import {
+  capitalizeSentence,
+  entryNetDelta,
+  formatDateShort,
+  formatVnd,
+} from "../utils/format";
 import { escapeHtml } from "../utils/security";
 
 export interface BankConfig {
@@ -97,7 +102,7 @@ export function generateVietQrEmvPayload(params: {
     .replace(/[^A-Za-z0-9\s\-]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 25);
+    .slice(0, 50);
   if (cleanMemo) {
     payload += tlv("62", tlv("08", cleanMemo));
   }
@@ -123,18 +128,32 @@ export function formatPeriodLabel(month: string | null): string {
   return `Tháng ${match[2]}/${match[1]}`;
 }
 
+function toTitleCaseAscii(input: string): string {
+  return normalizeName(input)
+    .split(" ")
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
 /**
- * ASCII transfer memo containing the settlement ID for unambiguous reconciliation.
- * Example: "CHOT SO 12 MINH"
+ * Simple ASCII transfer memo: "<PersonName> - Chuyen khoan cho <AccountHolderFirstName>".
+ * Example: "Minh - Chuyen khoan cho Hieu"
  */
 export function buildTransferMemo(
-  settlementId: number,
   personName: string,
-  month: string | null,
+  bank: BankConfig | null,
 ): string {
-  const asciiName = normalizeName(personName).toUpperCase().slice(0, 14);
-  const monthPart = month ? ` ${month.replace("-", "")}` : "";
-  return `CHOT SO ${settlementId} ${asciiName}${monthPart}`.trim().slice(0, 25);
+  const personAscii = toTitleCaseAscii(personName).slice(0, 20);
+  const holderWords = bank?.accountName
+    ? toTitleCaseAscii(bank.accountName).split(" ").filter(Boolean)
+    : [];
+  const ownerFirstName = holderWords[holderWords.length - 1] ?? "";
+  const base = ownerFirstName
+    ? `Chuyen khoan cho ${ownerFirstName}`
+    : "Chuyen khoan";
+  if (!personAscii) return base.slice(0, 50);
+  return `${personAscii} - ${base}`.slice(0, 50);
 }
 
 /**
@@ -211,6 +230,7 @@ export function buildInvoiceKeyboard(settlementId: number): InlineKeyboard {
 export function renderInvoice(
   detail: SettlementDetail,
   bank: BankConfig | null,
+  staticQrUrl: string | null = null,
 ): RenderedInvoice {
   const { settlement, entries, totals } = detail;
   const period = formatPeriodLabel(settlement.month);
@@ -235,9 +255,12 @@ export function renderInvoice(
           : e.kind === "payment_in"
             ? "đã trả bạn"
             : "bạn đã trả";
-    const notePart = e.note ? ` (${escapeHtml(e.note)})` : "";
+    const noteText = e.note ? capitalizeSentence(e.note) : "";
+    const titlePart = noteText
+      ? `<b>${escapeHtml(noteText)}</b> <i>(${kindTag})</i>`
+      : `<b>${escapeHtml(capitalizeSentence(kindTag))}</b>`;
     lines.push(
-      `• <code>${formatDateShort(e.entry_date)}</code> <b>${sign}${formatVnd(Math.abs(delta))}</b> — ${kindTag}${notePart}`,
+      `• <code>${formatDateShort(e.entry_date)}</code> ${titlePart}: <b>${sign}${formatVnd(Math.abs(delta))}</b>`,
     );
   }
 
@@ -265,11 +288,7 @@ export function renderInvoice(
     lines.push(
       `💰 <b>Cần thanh toán:</b> ${safePerson} chuyển bạn <b>${formatVnd(settlement.net)}</b>`,
     );
-    memo = buildTransferMemo(
-      settlement.id,
-      settlement.person_name,
-      settlement.month,
-    );
+    memo = buildTransferMemo(settlement.person_name, bank);
     if (bank) {
       qrUrl = buildVietQrUrl({ bank, amount: settlement.net, memo });
       telegramQrPhotoUrl = buildTelegramQrPhotoUrl({
@@ -284,6 +303,12 @@ export function renderInvoice(
         `👤 <b>Chủ TK:</b> ${escapeHtml(bank.accountName)}`,
         `📝 <b>Nội dung CK:</b> <code>${escapeHtml(memo)}</code>`,
       );
+      if (staticQrUrl) {
+        lines.push(
+          "",
+          `💡 Muốn chuyển số tiền khác? <a href="${escapeHtml(staticQrUrl)}">Tải mã QR tĩnh tại đây</a>`,
+        );
+      }
     } else {
       lines.push(
         "",
@@ -311,6 +336,11 @@ export function renderInvoice(
     shortCaptionLines.push(
       `🏦 ${escapeHtml(bank.bankId)} • <code>${escapeHtml(bank.accountNo)}</code> • ${escapeHtml(bank.accountName)}`,
       `📝 Nội dung CK: <code>${escapeHtml(memo)}</code>`,
+    );
+  }
+  if (settlement.net > 0 && staticQrUrl) {
+    shortCaptionLines.push(
+      `💡 Muốn chuyển số tiền khác? <a href="${escapeHtml(staticQrUrl)}">Tải mã QR tĩnh tại đây</a>`,
     );
   }
   const shortCaptionHtml = shortCaptionLines.join("\n");

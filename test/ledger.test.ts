@@ -15,7 +15,7 @@ import {
   computeEqualSplit,
   looksLikeBankNotification,
 } from "../src/ledger/split";
-import { parseAmountInput } from "../src/utils/format";
+import { capitalizeSentence, parseAmountInput } from "../src/utils/format";
 import { createSqliteD1 } from "./helpers/sqlite-d1";
 
 describe("name normalization & matching", () => {
@@ -81,13 +81,16 @@ describe("deterministic arithmetic and parsing helpers", () => {
     expect(computeEqualSplit(150000, 2, false)).toEqual([75000, 75000]);
   });
 
-  it("parses Vietnamese shorthand amounts", () => {
+  it("parses Vietnamese shorthand amounts and capitalizes sentence notes", () => {
     expect(parseAmountInput("150k")).toBe(150000);
     expect(parseAmountInput("1tr2")).toBe(1200000);
     expect(parseAmountInput("1.5tr")).toBe(1500000);
     expect(parseAmountInput("75.000đ")).toBe(75000);
     expect(parseAmountInput("50000")).toBe(50000);
     expect(parseAmountInput("abc")).toBeNull();
+    expect(capitalizeSentence("ăn trưa")).toBe("Ăn trưa");
+    expect(capitalizeSentence("đặt vé xe")).toBe("Đặt vé xe");
+    expect(capitalizeSentence("  tiền cơm  ")).toBe("Tiền cơm");
   });
 
   it("detects Vietnamese bank notification texts", () => {
