@@ -65,7 +65,12 @@
           <div class="card">
             <div class="row-between">
               <div class="field-label">Chọn người (chọn nhiều để chia)</div>
-              <span id="selected-count" class="hint-text">0 người</span>
+              <div class="inline-actions">
+                <span id="selected-count" class="hint-text">0 người</span>
+                <button type="button" id="manage-people-btn" class="btn-link">
+                  ⚙️ Quản lý tên
+                </button>
+              </div>
             </div>
             <div id="people-chips" class="chip-wrap"></div>
             <div class="new-person-row">
@@ -247,6 +252,9 @@
             <button type="button" id="close-edit-modal" class="btn-link">Đóng</button>
           </div>
           <div class="modal-body">
+            <label class="field-label" for="edit-person">Người</label>
+            <select id="edit-person" class="text-input"></select>
+
             <label class="field-label" for="edit-amount">Số tiền (VND)</label>
             <input id="edit-amount" type="text" inputmode="numeric" class="text-input" />
 
@@ -293,6 +301,48 @@
             <button type="button" id="remove-photo-btn" class="btn-danger">
               🗑️ Gỡ ảnh bill
             </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Manage People Modal (Delete unused, Rename, Merge) -->
+      <div id="people-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div class="modal-sheet people-sheet">
+          <div class="row-between">
+            <h3>Quản lý danh sách người</h3>
+            <button type="button" id="close-people-modal" class="btn-link">Đóng</button>
+          </div>
+          <div class="hint-text">
+            Xoá tên bị AI nhận diện nhầm (0 khoản), đổi tên, hoặc gộp vào người đúng.
+          </div>
+          <div id="manage-people-list" class="manage-people-list"></div>
+          <div id="rename-panel" class="merge-panel hidden">
+            <div id="rename-panel-title" class="field-label">Đổi tên</div>
+            <input id="rename-input" type="text" maxlength="60" class="text-input" placeholder="Nhập tên mới..." />
+            <div class="two-col">
+              <button type="button" id="cancel-rename-btn" class="btn-secondary">
+                Huỷ
+              </button>
+              <button type="button" id="confirm-rename-btn" class="btn-primary-sm">
+                Lưu tên mới
+              </button>
+            </div>
+          </div>
+          <div id="merge-panel" class="merge-panel hidden">
+            <div id="merge-panel-title" class="field-label">Gộp người</div>
+            <select id="merge-target-select" class="text-input"></select>
+            <label class="toggle-row">
+              <input type="checkbox" id="merge-remember-alias" />
+              <span>Nhớ tên cũ làm biệt danh cho lần sau</span>
+            </label>
+            <div class="two-col">
+              <button type="button" id="cancel-merge-btn" class="btn-secondary">
+                Huỷ
+              </button>
+              <button type="button" id="confirm-merge-btn" class="btn-primary-sm">
+                Xác nhận gộp
+              </button>
+            </div>
           </div>
         </div>
       </div>

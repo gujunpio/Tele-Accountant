@@ -51,6 +51,8 @@
     viewingPhotoEntry: null,
     pendingPhotoEntryId: null,
     photoVersion: 1,
+    mergingSourcePerson: null,
+    renamingPerson: null,
     // Settle tab
     settlePersonId: null,
     settleMonth: "all",
@@ -818,7 +820,13 @@
     try {
       const res = await apiRequest(`/api/app/entries/${entry.id}`, { method: "DELETE" });
       haptic("light");
-      applyBootstrap({ balances: res.balances });
+      applyBootstrap({ people: res.people, balances: res.balances });
+      saveBootstrapCache({
+        today: state.today,
+        people: state.people,
+        balances: state.balances,
+        bank: state.bank,
+      });
       await openPersonDetail(entry.person_id);
 
       showToast(`Đã xoá khoản ${formatMoney(entry.amount)}`, "Hoàn tác", async () => {
@@ -826,7 +834,13 @@
           const restored = await apiRequest(`/api/app/entries/${entry.id}/restore`, {
             method: "POST",
           });
-          applyBootstrap({ balances: restored.balances });
+          applyBootstrap({ people: restored.people, balances: restored.balances });
+          saveBootstrapCache({
+            today: state.today,
+            people: state.people,
+            balances: state.balances,
+            bank: state.bank,
+          });
           if (state.activePersonId === entry.person_id) {
             await openPersonDetail(entry.person_id);
           }
@@ -842,6 +856,14 @@
 
   function openEditModal(entry) {
     state.editingEntry = entry;
+    const personSel = document.getElementById("edit-person");
+    personSel.textContent = "";
+    for (const p of state.people) {
+      const opt = el("option", "", p.name);
+      opt.value = String(p.id);
+      personSel.appendChild(opt);
+    }
+    personSel.value = String(entry.person_id);
     document.getElementById("edit-amount").value = formatDigits(entry.amount);
     document.getElementById("edit-kind").value = entry.kind;
     document.getElementById("edit-note").value = entry.note || "";
@@ -870,9 +892,11 @@
     }
 
     try {
+      const newPersonId = Number(document.getElementById("edit-person").value) || state.editingEntry.person_id;
       const res = await apiRequest(`/api/app/entries/${state.editingEntry.id}`, {
         method: "PATCH",
         json: {
+          person_id: newPersonId,
           amount,
           kind: document.getElementById("edit-kind").value,
           note: document.getElementById("edit-note").value.trim(),
@@ -882,7 +906,13 @@
       haptic("success");
       const pid = state.editingEntry.person_id;
       closeEditModal();
-      applyBootstrap({ balances: res.balances });
+      applyBootstrap({ people: res.people, balances: res.balances });
+      saveBootstrapCache({
+        today: state.today,
+        people: state.people,
+        balances: state.balances,
+        bank: state.bank,
+      });
       await openPersonDetail(pid);
       showToast("Đã cập nhật giao dịch");
     } catch (err) {
@@ -1398,6 +1428,206 @@
       await loadSettlePreview();
     } catch (err) {
       showToast(err.message || "Lỗi huỷ phiếu");
+    }
+  });
+
+  // ==================== MANAGE PEOPLE MODAL ====================
+  function openPeopleModal() {
+    state.mergingSourcePerson = null;
+    state.renamingPerson = null;
+    document.getElementById("merge-panel").classList.add("hidden");
+    document.getElementById("rename-panel").classList.add("hidden");
+    renderManagePeopleList();
+    document.getElementById("people-modal").classList.remove("hidden");
+  }
+
+  function closePeopleModal() {
+    state.mergingSourcePerson = null;
+    state.renamingPerson = null;
+    document.getElementById("merge-panel").classList.add("hidden");
+    document.getElementById("rename-panel").classList.add("hidden");
+    document.getElementById("people-modal").classList.add("hidden");
+  }
+
+  function renderManagePeopleList() {
+    const container = document.getElementById("manage-people-list");
+    container.textContent = "";
+
+    if (state.people.length === 0) {
+      container.appendChild(el("div", "empty-state", "Chưa có ai trong danh sách."));
+      return;
+    }
+
+    for (const p of state.people) {
+      const row = el("div", "manage-person-row");
+      const top = el("div", "row-between");
+      top.appendChild(el("strong", "", p.name));
+
+      const activeCount = Number(p.active_count || 0);
+      const openCount = Number(p.open_count || 0);
+      const countText =
+        activeCount === 0
+          ? "0 khoản (có thể xoá)"
+          : openCount > 0
+            ? `${activeCount} khoản (${openCount} đang mở)`
+            : `${activeCount} khoản (đã chốt)`;
+      top.appendChild(el("span", "hint-text", countText));
+      row.appendChild(top);
+
+      const actions = el("div", "manage-person-actions");
+
+      const renameBtn = el("button", "entry-btn", "✏️ Đổi tên");
+      renameBtn.type = "button";
+      renameBtn.addEventListener("click", () => openRenamePanel(p));
+      actions.appendChild(renameBtn);
+
+      if (state.people.length >= 2) {
+        const mergeBtn = el("button", "entry-btn", "🔀 Gộp vào...");
+        mergeBtn.type = "button";
+        mergeBtn.addEventListener("click", () => openMergePanel(p));
+        actions.appendChild(mergeBtn);
+      }
+
+      const delBtn = el("button", "entry-btn danger", "🗑️ Xoá");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", async () => {
+        if (activeCount > 0) {
+          showToast(
+            `"${p.name}" còn ${activeCount} khoản — hãy bấm "Đổi tên" hoặc "Gộp vào..."`,
+          );
+          haptic("error");
+          return;
+        }
+        try {
+          const res = await apiRequest(`/api/app/people/${p.id}`, {
+            method: "DELETE",
+          });
+          haptic("success");
+          state.selectedPersonIds.delete(p.id);
+          applyBootstrap({ people: res.people, balances: res.balances });
+          saveBootstrapCache({
+            today: state.today,
+            people: state.people,
+            balances: state.balances,
+            bank: state.bank,
+          });
+          renderManagePeopleList();
+          showToast(`Đã xoá "${p.name}" khỏi danh sách gợi ý`);
+        } catch (err) {
+          haptic("error");
+          showToast(err.message || "Không xoá được");
+        }
+      });
+      actions.appendChild(delBtn);
+
+      row.appendChild(actions);
+      container.appendChild(row);
+    }
+  }
+
+  function openRenamePanel(person) {
+    state.renamingPerson = person;
+    state.mergingSourcePerson = null;
+    document.getElementById("merge-panel").classList.add("hidden");
+    document.getElementById("rename-panel-title").textContent = `Đổi tên cho "${person.name}":`;
+    const input = document.getElementById("rename-input");
+    input.value = person.name;
+    document.getElementById("rename-panel").classList.remove("hidden");
+    input.focus();
+  }
+
+  function openMergePanel(sourcePerson) {
+    state.mergingSourcePerson = sourcePerson;
+    state.renamingPerson = null;
+    document.getElementById("rename-panel").classList.add("hidden");
+    const panel = document.getElementById("merge-panel");
+    const title = document.getElementById("merge-panel-title");
+    const sel = document.getElementById("merge-target-select");
+    const aliasChk = document.getElementById("merge-remember-alias");
+
+    title.textContent = `Gộp toàn bộ khoản của "${sourcePerson.name}" vào:`;
+    aliasChk.checked = false;
+    sel.textContent = "";
+    for (const p of state.people) {
+      if (p.id === sourcePerson.id) continue;
+      const opt = el("option", "", p.name);
+      opt.value = String(p.id);
+      sel.appendChild(opt);
+    }
+    panel.classList.remove("hidden");
+  }
+
+  document.getElementById("manage-people-btn").addEventListener("click", () => {
+    haptic("light");
+    openPeopleModal();
+  });
+  document.getElementById("close-people-modal").addEventListener("click", closePeopleModal);
+  document.getElementById("cancel-rename-btn").addEventListener("click", () => {
+    state.renamingPerson = null;
+    document.getElementById("rename-panel").classList.add("hidden");
+  });
+  document.getElementById("confirm-rename-btn").addEventListener("click", async () => {
+    if (!state.renamingPerson) return;
+    const person = state.renamingPerson;
+    const nextName = document.getElementById("rename-input").value.trim();
+    if (!nextName || nextName === person.name) {
+      document.getElementById("rename-panel").classList.add("hidden");
+      return;
+    }
+    try {
+      const res = await apiRequest(`/api/app/people/${person.id}`, {
+        method: "PATCH",
+        json: { name: nextName },
+      });
+      haptic("success");
+      state.renamingPerson = null;
+      document.getElementById("rename-panel").classList.add("hidden");
+      applyBootstrap({ people: res.people, balances: res.balances });
+      saveBootstrapCache({
+        today: state.today,
+        people: state.people,
+        balances: state.balances,
+        bank: state.bank,
+      });
+      renderManagePeopleList();
+      showToast(`Đã đổi tên thành "${res.person.name}"`);
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Đổi tên thất bại");
+    }
+  });
+  document.getElementById("cancel-merge-btn").addEventListener("click", () => {
+    state.mergingSourcePerson = null;
+    document.getElementById("merge-panel").classList.add("hidden");
+  });
+  document.getElementById("confirm-merge-btn").addEventListener("click", async () => {
+    if (!state.mergingSourcePerson) return;
+    const source = state.mergingSourcePerson;
+    const targetPersonId = Number(document.getElementById("merge-target-select").value);
+    const rememberAlias = document.getElementById("merge-remember-alias").checked;
+    if (!targetPersonId) return;
+
+    try {
+      const res = await apiRequest(`/api/app/people/${source.id}/merge`, {
+        method: "POST",
+        json: { targetPersonId, rememberAlias },
+      });
+      haptic("success");
+      state.selectedPersonIds.delete(source.id);
+      state.mergingSourcePerson = null;
+      document.getElementById("merge-panel").classList.add("hidden");
+      applyBootstrap({ people: res.people, balances: res.balances });
+      saveBootstrapCache({
+        today: state.today,
+        people: state.people,
+        balances: state.balances,
+        bank: state.bank,
+      });
+      renderManagePeopleList();
+      showToast(`Đã gộp "${source.name}" vào "${res.target.name}"!`);
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Gộp thất bại");
     }
   });
 

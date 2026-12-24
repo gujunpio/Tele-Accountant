@@ -10,11 +10,168 @@ import type {
 import { normalizeName } from "../ledger/names";
 import { flipKind } from "../utils/format";
 
+export interface PersonWithCounts extends Person {
+  active_count: number;
+  open_count: number;
+}
+
 export async function listPeople(db: D1Database): Promise<Person[]> {
   const res = await db
     .prepare("SELECT id, name, name_norm FROM people ORDER BY name ASC")
     .all<Person>();
   return res.results ?? [];
+}
+
+export async function listPeopleWithCounts(
+  db: D1Database,
+): Promise<PersonWithCounts[]> {
+  const res = await db
+    .prepare(
+      `SELECT p.id, p.name, p.name_norm,
+              COUNT(CASE WHEN e.deleted_at IS NULL THEN 1 END) AS active_count,
+              COUNT(CASE WHEN e.deleted_at IS NULL AND e.settlement_id IS NULL THEN 1 END) AS open_count
+         FROM people p
+         LEFT JOIN entries e ON e.person_id = p.id
+        GROUP BY p.id, p.name, p.name_norm
+        ORDER BY p.name ASC`,
+    )
+    .all<PersonWithCounts>();
+  return (res.results ?? []).map((r) => ({
+    ...r,
+    active_count: Number(r.active_count ?? 0),
+    open_count: Number(r.open_count ?? 0),
+  }));
+}
+
+export async function renamePerson(
+  db: D1Database,
+  personId: number,
+  newDisplayName: string,
+): Promise<{ ok: true; person: Person } | { ok: false; error: string }> {
+  const cleanName = newDisplayName.trim().replace(/\s+/g, " ");
+  const norm = normalizeName(cleanName);
+  if (!norm) {
+    return { ok: false, error: "Tên người không được để trống." };
+  }
+
+  const existing = await getPersonById(db, personId);
+  if (!existing) {
+    return { ok: false, error: "Không tìm thấy người này." };
+  }
+
+  const conflict = await db
+    .prepare("SELECT id, name FROM people WHERE name_norm = ? AND id != ?")
+    .bind(norm, personId)
+    .first<{ id: number; name: string }>();
+  if (conflict) {
+    return {
+      ok: false,
+      error: `Tên "${conflict.name}" đã tồn tại. Hãy dùng nút Gộp để gộp thành 1 người.`,
+    };
+  }
+
+  await db
+    .prepare("UPDATE people SET name = ?, name_norm = ? WHERE id = ?")
+    .bind(cleanName, norm, personId)
+    .run();
+
+  return {
+    ok: true,
+    person: { id: personId, name: cleanName, name_norm: norm },
+  };
+}
+
+export async function mergePerson(
+  db: D1Database,
+  sourcePersonId: number,
+  targetPersonId: number,
+  rememberAlias = false,
+): Promise<{ ok: true; target: Person } | { ok: false; error: string }> {
+  if (sourcePersonId === targetPersonId) {
+    return { ok: false, error: "Không thể gộp một người vào chính họ." };
+  }
+
+  const [source, target] = await Promise.all([
+    getPersonById(db, sourcePersonId),
+    getPersonById(db, targetPersonId),
+  ]);
+  if (!source || !target) {
+    return { ok: false, error: "Không tìm thấy người nguồn hoặc người đích." };
+  }
+
+  const stmts = [
+    db
+      .prepare("UPDATE entries SET person_id = ? WHERE person_id = ?")
+      .bind(target.id, source.id),
+    db
+      .prepare("UPDATE settlements SET person_id = ? WHERE person_id = ?")
+      .bind(target.id, source.id),
+    db
+      .prepare(
+        "UPDATE OR IGNORE aliases SET person_id = ? WHERE person_id = ?",
+      )
+      .bind(target.id, source.id),
+    db.prepare("DELETE FROM aliases WHERE person_id = ?").bind(source.id),
+  ];
+
+  if (rememberAlias && source.name_norm && source.name_norm !== target.name_norm) {
+    stmts.push(
+      db
+        .prepare(
+          "INSERT OR REPLACE INTO aliases (alias_norm, person_id) VALUES (?, ?)",
+        )
+        .bind(source.name_norm, target.id),
+    );
+  }
+
+  stmts.push(db.prepare("DELETE FROM people WHERE id = ?").bind(source.id));
+
+  await db.batch(stmts);
+  return { ok: true, target };
+}
+
+export async function deletePersonIfUnused(
+  db: D1Database,
+  personId: number,
+): Promise<{ ok: true } | { ok: false; activeCount: number; error: string }> {
+  const existing = await getPersonById(db, personId);
+  if (!existing) {
+    return { ok: false, activeCount: 0, error: "Không tìm thấy người này." };
+  }
+
+  const row = await db
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM entries WHERE person_id = ? AND deleted_at IS NULL",
+    )
+    .bind(personId)
+    .first<{ cnt: number }>();
+  const activeCount = Number(row?.cnt ?? 0);
+
+  if (activeCount > 0) {
+    return {
+      ok: false,
+      activeCount,
+      error: `"${existing.name}" còn ${activeCount} giao dịch. Hãy đổi tên hoặc gộp sang người đúng trước khi xoá.`,
+    };
+  }
+
+  await db.batch([
+    db.prepare("DELETE FROM aliases WHERE person_id = ?").bind(personId),
+    db
+      .prepare(
+        `DELETE FROM settlement_entries
+          WHERE settlement_id IN (SELECT id FROM settlements WHERE person_id = ?)
+             OR entry_id IN (SELECT id FROM entries WHERE person_id = ? AND deleted_at IS NOT NULL)`,
+      )
+      .bind(personId, personId),
+    db
+      .prepare("DELETE FROM entries WHERE person_id = ? AND deleted_at IS NOT NULL")
+      .bind(personId),
+    db.prepare("DELETE FROM settlements WHERE person_id = ?").bind(personId),
+    db.prepare("DELETE FROM people WHERE id = ?").bind(personId),
+  ]);
+
+  return { ok: true };
 }
 
 export async function listAliases(db: D1Database): Promise<Alias[]> {

@@ -1,12 +1,15 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import {
+  deletePersonIfUnused,
   getEntriesByIds,
   getOpenBalances,
   getOrCreatePerson,
   getPersonById,
   insertEntries,
-  listPeople,
+  listPeopleWithCounts,
+  mergePerson,
+  renamePerson,
   restoreEntries,
   softDeleteEntries,
   updateEntry,
@@ -76,6 +79,15 @@ const CreateSettlementBodySchema = z.object({
     .optional(),
 });
 
+const RenamePersonBodySchema = z.object({
+  name: z.string().trim().min(1).max(60),
+});
+
+const MergePersonBodySchema = z.object({
+  targetPersonId: z.number().int().positive(),
+  rememberAlias: z.boolean().optional().default(false),
+});
+
 async function getEntriesForPersonAll(
   db: D1Database,
   personId: number,
@@ -128,7 +140,7 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
   // 1. Bootstrap screen data (1 API call for Ghi nhanh + Công nợ + Chốt sổ picker)
   api.get("/bootstrap", async (c) => {
     const [people, balances] = await Promise.all([
-      listPeople(c.env.DB),
+      listPeopleWithCounts(c.env.DB),
       getOpenBalances(c.env.DB),
     ]);
     const bank = getBankConfig(c.env);
@@ -139,6 +151,95 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
       balances,
       bank,
     });
+  });
+
+  // 1b. Rename a person
+  api.patch("/people/:id", async (c) => {
+    const personId = Number(c.req.param("id"));
+    if (!Number.isInteger(personId) || personId <= 0) {
+      return c.json({ ok: false, error: "Invalid person ID" }, 400);
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json({ ok: false, error: "Invalid JSON" }, 400);
+    }
+
+    const parsed = RenamePersonBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: "Tên mới không hợp lệ" }, 400);
+    }
+
+    const res = await renamePerson(c.env.DB, personId, parsed.data.name);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+
+    const [people, balances] = await Promise.all([
+      listPeopleWithCounts(c.env.DB),
+      getOpenBalances(c.env.DB),
+    ]);
+    return c.json({ ok: true, person: res.person, people, balances });
+  });
+
+  // 1c. Merge a misidentified person into an existing person
+  api.post("/people/:id/merge", async (c) => {
+    const sourceId = Number(c.req.param("id"));
+    if (!Number.isInteger(sourceId) || sourceId <= 0) {
+      return c.json({ ok: false, error: "Invalid person ID" }, 400);
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json({ ok: false, error: "Invalid JSON" }, 400);
+    }
+
+    const parsed = MergePersonBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: "Thiếu người đích để gộp" }, 400);
+    }
+
+    const res = await mergePerson(
+      c.env.DB,
+      sourceId,
+      parsed.data.targetPersonId,
+      parsed.data.rememberAlias,
+    );
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+
+    const [people, balances] = await Promise.all([
+      listPeopleWithCounts(c.env.DB),
+      getOpenBalances(c.env.DB),
+    ]);
+    return c.json({ ok: true, target: res.target, people, balances });
+  });
+
+  // 1d. Delete an unused person suggestion (0 active entries)
+  api.delete("/people/:id", async (c) => {
+    const personId = Number(c.req.param("id"));
+    if (!Number.isInteger(personId) || personId <= 0) {
+      return c.json({ ok: false, error: "Invalid person ID" }, 400);
+    }
+
+    const res = await deletePersonIfUnused(c.env.DB, personId);
+    if (!res.ok) {
+      return c.json(
+        { ok: false, error: res.error, activeCount: res.activeCount },
+        409,
+      );
+    }
+
+    const [people, balances] = await Promise.all([
+      listPeopleWithCounts(c.env.DB),
+      getOpenBalances(c.env.DB),
+    ]);
+    return c.json({ ok: true, people, balances });
   });
 
   // 2. Person detail screen (1 API call for tapping a person in Công nợ / Chốt sổ)
@@ -244,7 +345,7 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
       nowFn().toISOString(),
     );
     const [people, balances] = await Promise.all([
-      listPeople(c.env.DB),
+      listPeopleWithCounts(c.env.DB),
       getOpenBalances(c.env.DB),
     ]);
 
@@ -275,8 +376,11 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
       return c.json({ ok: false, error: "Không tìm thấy giao dịch" }, 404);
     }
 
-    const balances = await getOpenBalances(c.env.DB);
-    return c.json({ ok: true, entry: updated, balances });
+    const [people, balances] = await Promise.all([
+      listPeopleWithCounts(c.env.DB),
+      getOpenBalances(c.env.DB),
+    ]);
+    return c.json({ ok: true, entry: updated, people, balances });
   });
 
   // 5. Soft delete an entry (with undo support)
@@ -291,8 +395,11 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
       [entryId],
       nowFn().toISOString(),
     );
-    const balances = await getOpenBalances(c.env.DB);
-    return c.json({ ok: true, deleted: changed > 0, entryId, balances });
+    const [people, balances] = await Promise.all([
+      listPeopleWithCounts(c.env.DB),
+      getOpenBalances(c.env.DB),
+    ]);
+    return c.json({ ok: true, deleted: changed > 0, entryId, people, balances });
   });
 
   // 6. Restore a soft-deleted entry (undo)
@@ -303,8 +410,11 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
     }
 
     const changed = await restoreEntries(c.env.DB, [entryId]);
-    const balances = await getOpenBalances(c.env.DB);
-    return c.json({ ok: true, restored: changed > 0, entryId, balances });
+    const [people, balances] = await Promise.all([
+      listPeopleWithCounts(c.env.DB),
+      getOpenBalances(c.env.DB),
+    ]);
+    return c.json({ ok: true, restored: changed > 0, entryId, people, balances });
   });
 
   // 6b. View an entry's attached bill photo (proxied securely from Telegram file storage)
