@@ -254,6 +254,7 @@ export async function updateEntry(
     kind?: EntryKind;
     person_id?: number;
     entry_date?: string;
+    photo_file_id?: string | null;
   },
 ): Promise<EntryRow | null> {
   const sets: string[] = [];
@@ -278,6 +279,10 @@ export async function updateEntry(
   if (patch.entry_date !== undefined) {
     sets.push("entry_date = ?");
     params.push(patch.entry_date);
+  }
+  if (patch.photo_file_id !== undefined) {
+    sets.push("photo_file_id = ?");
+    params.push(patch.photo_file_id);
   }
 
   if (sets.length > 0) {

@@ -101,4 +101,9 @@ export type DraftPayload =
       entry_id: number;
       card_draft_id: string | null;
       field: "amount" | "note" | "person";
+    }
+  | {
+      type: "attach_photo";
+      entry_id: number;
+      card_draft_id: string | null;
     };

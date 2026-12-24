@@ -43,10 +43,14 @@
     newPersonNames: [],
     splitMode: "none",
     includeMe: true,
+    quickPhotoFile: null,
     // Debts detail tab
     activePersonId: null,
     activePersonDetail: null,
     editingEntry: null,
+    viewingPhotoEntry: null,
+    pendingPhotoEntryId: null,
+    photoVersion: 1,
     // Settle tab
     settlePersonId: null,
     settleMonth: "all",
@@ -400,6 +404,168 @@
     });
   }
 
+  // ==================== BILL PHOTO HELPERS ====================
+  function compressImageIfNeeded(file) {
+    return new Promise((resolve) => {
+      if (!file || !file.type.startsWith("image/") || file.size <= 1_400_000) {
+        resolve(file);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1600;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, width, height);
+          canvas.toBlob(
+            (blob) => resolve(blob || file),
+            "image/jpeg",
+            0.85,
+          );
+        };
+        img.onerror = () => resolve(file);
+        img.src = reader.result;
+      };
+      reader.onerror = () => resolve(file);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function buildEntryPhotoUrl(entryId) {
+    const q = new URLSearchParams({
+      initData: getInitData(),
+      v: String(state.photoVersion),
+    });
+    return `/api/app/entries/${entryId}/photo?${q.toString()}`;
+  }
+
+  async function uploadPhotoForEntry(entryId, file) {
+    const compressed = await compressImageIfNeeded(file);
+    const form = new FormData();
+    form.append("photo", compressed, `bill-${entryId}.jpg`);
+    const res = await apiRequest(`/api/app/entries/${entryId}/photo`, {
+      method: "POST",
+      body: form,
+    });
+    state.photoVersion += 1;
+    return res.entry;
+  }
+
+  // Quick-tab optional bill photo picker
+  const quickPhotoFileInput = document.getElementById("quick-photo-file");
+  document.getElementById("quick-pick-photo-btn").addEventListener("click", () => {
+    quickPhotoFileInput.click();
+  });
+  quickPhotoFileInput.addEventListener("change", () => {
+    const file = quickPhotoFileInput.files && quickPhotoFileInput.files[0];
+    if (!file) return;
+    state.quickPhotoFile = file;
+    const url = URL.createObjectURL(file);
+    document.getElementById("quick-photo-img").src = url;
+    document.getElementById("quick-photo-preview").classList.remove("hidden");
+  });
+  document.getElementById("quick-clear-photo-btn").addEventListener("click", () => {
+    state.quickPhotoFile = null;
+    quickPhotoFileInput.value = "";
+    document.getElementById("quick-photo-preview").classList.add("hidden");
+  });
+
+  // Existing-entry bill photo picker (attach later or replace)
+  const entryPhotoFileInput = document.getElementById("entry-photo-file");
+  function triggerAttachPhotoForEntry(entryId) {
+    state.pendingPhotoEntryId = entryId;
+    entryPhotoFileInput.value = "";
+    entryPhotoFileInput.click();
+  }
+  entryPhotoFileInput.addEventListener("change", async () => {
+    const file = entryPhotoFileInput.files && entryPhotoFileInput.files[0];
+    const entryId = state.pendingPhotoEntryId;
+    state.pendingPhotoEntryId = null;
+    if (!file || !entryId) return;
+
+    showToast("Đang tải ảnh bill lên...");
+    try {
+      const updated = await uploadPhotoForEntry(entryId, file);
+      haptic("success");
+      showToast("Đã gắn ảnh bill thành công!");
+      if (state.activePersonId) {
+        await openPersonDetail(state.activePersonId);
+      }
+      if (state.viewingPhotoEntry && state.viewingPhotoEntry.id === entryId && updated) {
+        openPhotoLightbox(updated);
+      }
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Không tải được ảnh bill");
+    }
+  });
+
+  // Bill photo lightbox viewer
+  function openPhotoLightbox(entry) {
+    state.viewingPhotoEntry = entry;
+    const modal = document.getElementById("photo-modal");
+    const img = document.getElementById("photo-modal-img");
+    const loading = document.getElementById("photo-loading");
+    const meta = document.getElementById("photo-modal-meta");
+
+    const notePart = entry.note ? ` — ${entry.note}` : "";
+    meta.textContent = `${plainEntryText(entry.person_name, entry.kind, entry.amount)}${notePart} (${formatDateShort(entry.entry_date)})`;
+    img.classList.add("hidden");
+    loading.classList.remove("hidden");
+    loading.textContent = "Đang tải ảnh từ Telegram...";
+    modal.classList.remove("hidden");
+
+    img.onload = () => {
+      loading.classList.add("hidden");
+      img.classList.remove("hidden");
+    };
+    img.onerror = () => {
+      loading.textContent = "Không tải được ảnh bill.";
+    };
+    img.src = buildEntryPhotoUrl(entry.id);
+  }
+
+  function closePhotoLightbox() {
+    state.viewingPhotoEntry = null;
+    document.getElementById("photo-modal").classList.add("hidden");
+  }
+
+  document.getElementById("close-photo-modal").addEventListener("click", closePhotoLightbox);
+  document.getElementById("replace-photo-btn").addEventListener("click", () => {
+    if (state.viewingPhotoEntry) {
+      triggerAttachPhotoForEntry(state.viewingPhotoEntry.id);
+    }
+  });
+  document.getElementById("remove-photo-btn").addEventListener("click", async () => {
+    if (!state.viewingPhotoEntry) return;
+    const target = state.viewingPhotoEntry;
+    try {
+      await apiRequest(`/api/app/entries/${target.id}/photo`, { method: "DELETE" });
+      haptic("light");
+      closePhotoLightbox();
+      if (state.activePersonId) {
+        await openPersonDetail(state.activePersonId);
+      }
+      showToast("Đã gỡ ảnh bill khỏi khoản này");
+    } catch (err) {
+      showToast(err.message || "Không gỡ được ảnh");
+    }
+  });
+
   document.getElementById("save-entry-btn").addEventListener("click", async () => {
     const selected = getSelectedPeopleList();
     if (state.amount <= 0) {
@@ -435,6 +601,31 @@
         },
       });
 
+      // If user attached an optional bill photo in Ghi nhanh, upload once and link to all created entries
+      if (state.quickPhotoFile && res.entries && res.entries.length > 0) {
+        btn.textContent = "Đang tải ảnh bill...";
+        try {
+          const firstUpdated = await uploadPhotoForEntry(
+            res.entries[0].id,
+            state.quickPhotoFile,
+          );
+          if (firstUpdated && firstUpdated.photo_file_id && res.entries.length > 1) {
+            await Promise.all(
+              res.entries.slice(1).map((e) =>
+                apiRequest(`/api/app/entries/${e.id}`, {
+                  method: "PATCH",
+                  json: { photo_file_id: firstUpdated.photo_file_id },
+                }),
+              ),
+            );
+          }
+        } catch (photoErr) {
+          showToast(
+            `Đã lưu giao dịch nhưng lỗi tải ảnh: ${photoErr.message || "thử gắn lại trong Công nợ"}`,
+          );
+        }
+      }
+
       haptic("success");
       applyBootstrap({ people: res.people, balances: res.balances });
       saveBootstrapCache({
@@ -449,6 +640,9 @@
       state.selectedPersonIds.clear();
       state.newPersonNames = [];
       state.splitMode = "none";
+      state.quickPhotoFile = null;
+      quickPhotoFileInput.value = "";
+      document.getElementById("quick-photo-preview").classList.add("hidden");
       document
         .querySelectorAll("#split-mode-row .seg-btn")
         .forEach((b) => b.classList.toggle("active", b.dataset.split === "none"));
@@ -586,8 +780,21 @@
       card.appendChild(el("div", "person-sub", entry.note));
     }
 
+    const actions = el("div", "entry-actions");
+
+    if (entry.photo_file_id) {
+      const viewPhotoBtn = el("button", "entry-btn photo-has", "🖼️ Xem bill");
+      viewPhotoBtn.type = "button";
+      viewPhotoBtn.addEventListener("click", () => openPhotoLightbox(entry));
+      actions.appendChild(viewPhotoBtn);
+    } else {
+      const addPhotoBtn = el("button", "entry-btn", "📷 Thêm bill");
+      addPhotoBtn.type = "button";
+      addPhotoBtn.addEventListener("click", () => triggerAttachPhotoForEntry(entry.id));
+      actions.appendChild(addPhotoBtn);
+    }
+
     if (editable) {
-      const actions = el("div", "entry-actions");
       const editBtn = el("button", "entry-btn", "✏️ Sửa");
       editBtn.type = "button";
       editBtn.addEventListener("click", () => openEditModal(entry));
@@ -598,10 +805,11 @@
 
       actions.appendChild(editBtn);
       actions.appendChild(delBtn);
-      card.appendChild(actions);
     } else {
       card.appendChild(el("div", "hint-text", `Đã chốt (Phiếu #${entry.settlement_id})`));
     }
+
+    card.appendChild(actions);
 
     return card;
   }
@@ -818,10 +1026,11 @@
 
     for (const e of data.entries) {
       const row = el("div", "invoice-line");
+      const photoMark = e.photo_file_id ? " 📎" : "";
       const left = el(
         "div",
         "",
-        `${formatDateShort(e.entry_date)} • ${e.note || (e.kind === "lend" ? "Chi hộ" : e.kind === "borrow" ? "Mình nợ" : "Thanh toán")}`,
+        `${formatDateShort(e.entry_date)} • ${e.note || (e.kind === "lend" ? "Chi hộ" : e.kind === "borrow" ? "Mình nợ" : "Thanh toán")}${photoMark}`,
       );
       const delta = entryDelta(e.kind, e.amount);
       const right = el(

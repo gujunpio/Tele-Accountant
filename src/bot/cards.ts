@@ -100,6 +100,7 @@ export function renderEntryEditMenu(
     `• ${formatEntryStatementHtml(entry.person_name, entry.kind, entry.amount)}`,
     `• Ghi chú: ${entry.note ? escapeHtml(entry.note) : "<i>(trống)</i>"}`,
     `• Ngày: ${formatDateShort(entry.entry_date)}`,
+    `• Ảnh bill: ${entry.photo_file_id ? "📎 Đã đính kèm" : "<i>chưa có</i>"}`,
   ];
 
   const kb = new InlineKeyboard()
@@ -108,8 +109,17 @@ export function renderEntryEditMenu(
     .row()
     .text("👤 Đổi người", `ef:${entry.id}:per:${backToken}`)
     .text("🔄 Đảo chiều", `ef:${entry.id}:flip:${backToken}`)
-    .row()
-    .text("🗑️ Xoá khoản này", `hd:${entry.id}:${backToken}`);
+    .row();
+
+  if (entry.photo_file_id) {
+    kb.text("🖼️ Xem ảnh bill", `ep:${entry.id}`)
+      .text("📷 Đổi ảnh bill", `ef:${entry.id}:photo:${backToken}`)
+      .row();
+  } else {
+    kb.text("📷 Thêm ảnh bill", `ef:${entry.id}:photo:${backToken}`).row();
+  }
+
+  kb.text("🗑️ Xoá khoản này", `hd:${entry.id}:${backToken}`);
 
   if (cardDraftId) {
     kb.text("⬅️ Quay lại", `b:${cardDraftId}`);
@@ -276,9 +286,10 @@ export function renderHistory(entries: EntryRow[]): RenderedMessage {
     const e = entries[i]!;
     const stmt = formatEntryStatementHtml(e.person_name, e.kind, e.amount);
     const note = e.note ? ` — ${escapeHtml(e.note)}` : "";
+    const photoBadge = e.photo_file_id ? " 📎" : "";
     const status = e.settlement_id ? " [đã chốt]" : "";
     lines.push(
-      `${i + 1}. <code>${formatDateShort(e.entry_date)}</code> ${stmt}${note}${status}`,
+      `${i + 1}. <code>${formatDateShort(e.entry_date)}</code> ${stmt}${note}${photoBadge}${status}`,
     );
 
     if (!e.settlement_id) {

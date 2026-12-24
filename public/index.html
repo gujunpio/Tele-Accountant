@@ -116,6 +116,18 @@
                 <input id="date-input" type="date" class="text-input" />
               </div>
             </div>
+
+            <div class="bill-attach-row">
+              <button type="button" id="quick-pick-photo-btn" class="btn-secondary">
+                📷 Đính kèm ảnh bill (tùy chọn)
+              </button>
+              <div id="quick-photo-preview" class="photo-thumb-wrap hidden">
+                <img id="quick-photo-img" alt="Xem trước ảnh bill" />
+                <button type="button" id="quick-clear-photo-btn" class="btn-link">
+                  Gỡ ảnh
+                </button>
+              </div>
+            </div>
           </div>
 
           <button type="button" id="save-entry-btn" class="btn-primary btn-block">
@@ -255,6 +267,33 @@
           <button type="button" id="save-edit-btn" class="btn-primary btn-block">
             Lưu thay đổi
           </button>
+        </div>
+      </div>
+
+      <!-- Hidden file inputs for bill photo upload -->
+      <input id="quick-photo-file" type="file" accept="image/*" class="hidden" />
+      <input id="entry-photo-file" type="file" accept="image/*" class="hidden" />
+
+      <!-- Bill Photo Lightbox Modal -->
+      <div id="photo-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div class="modal-sheet photo-sheet">
+          <div class="row-between">
+            <h3 id="photo-modal-title">Ảnh hoá đơn (bill)</h3>
+            <button type="button" id="close-photo-modal" class="btn-link">Đóng</button>
+          </div>
+          <div id="photo-modal-meta" class="person-sub"></div>
+          <div class="photo-stage">
+            <div id="photo-loading" class="hint-text">Đang tải ảnh từ Telegram...</div>
+            <img id="photo-modal-img" class="hidden" alt="Ảnh bill" />
+          </div>
+          <div class="two-col">
+            <button type="button" id="replace-photo-btn" class="btn-secondary">
+              📷 Đổi ảnh khác
+            </button>
+            <button type="button" id="remove-photo-btn" class="btn-danger">
+              🗑️ Gỡ ảnh bill
+            </button>
+          </div>
         </div>
       </div>
 

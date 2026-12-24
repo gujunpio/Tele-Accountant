@@ -459,7 +459,45 @@ export async function createCoreBot(
     const fileId = bestPhoto?.file_id;
     if (!fileId) return;
 
+    const now = nowFn();
     const caption = ctx.message.caption?.trim() ?? "";
+
+    // If user previously tapped "Thêm/Đổi ảnh bill" on a specific entry, attach immediately!
+    const activeAttach = await findActiveDraftByType(env.DB, "attach_photo", now);
+    if (activeAttach && !caption) {
+      await deleteDraft(env.DB, activeAttach.id);
+      const updated = await updateEntry(env.DB, activeAttach.payload.entry_id, {
+        photo_file_id: fileId,
+      });
+      if (!updated) {
+        await ctx.reply("⚠️ Không tìm thấy giao dịch để gắn ảnh (có thể đã bị xoá).");
+        return;
+      }
+
+      const cardDraftId =
+        activeAttach.payload.card_draft_id ??
+        (await createDraft(
+          env.DB,
+          { type: "card", entry_ids: [updated.id], new_person_ids: [] },
+          CARD_DRAFT_TTL_SECONDS,
+          now,
+        ));
+      const cardDraft = await getDraft(env.DB, cardDraftId, now);
+      const entryIds =
+        cardDraft && cardDraft.type === "card"
+          ? cardDraft.entry_ids
+          : [updated.id];
+      const newPersonIds =
+        cardDraft && cardDraft.type === "card" ? cardDraft.new_person_ids : [];
+      const entries = await getEntriesByIds(env.DB, entryIds);
+      const rendered = renderSavedCard({ entries, cardDraftId, newPersonIds });
+      await ctx.reply(`📎 Đã gắn ảnh bill thành công!\n\n${rendered.text}`, {
+        parse_mode: "HTML",
+        reply_markup: rendered.reply_markup,
+      });
+      return;
+    }
+
     const isForwarded = Boolean(
       (ctx.message as { forward_origin?: unknown; forward_date?: unknown })
         .forward_origin ||
@@ -467,7 +505,7 @@ export async function createCoreBot(
     );
 
     if (!caption) {
-      await createDraft(
+      const photoDraftId = await createDraft(
         env.DB,
         {
           type: "photo",
@@ -475,12 +513,35 @@ export async function createCoreBot(
           source_update_id: ctx.update.update_id,
         },
         PHOTO_DRAFT_TTL_SECONDS,
-        nowFn(),
+        now,
       );
-      await ctx.reply(
-        "📷 Đã nhận ảnh hoá đơn (giữ trong 10 phút).\nHãy nhắn thêm nội dung giao dịch để gắn ảnh vào sổ, ví dụ: <code>chi hộ Minh 150k tiền cơm</code>.",
-        { parse_mode: "HTML" },
-      );
+
+      // Offer 1-tap buttons to attach this photo to recent entries (prioritizing ones without a photo)
+      const recent = await getRecentEntries(env.DB, 6);
+      const quickTargets = [
+        ...recent.filter((e) => !e.photo_file_id),
+        ...recent.filter((e) => Boolean(e.photo_file_id)),
+      ].slice(0, 4);
+
+      const kb = new InlineKeyboard();
+      for (const e of quickTargets) {
+        const noteShort = e.note ? ` (${e.note.slice(0, 14)})` : "";
+        const label = `📎 ${e.person_name.slice(0, 12)} • ${formatVnd(e.amount)}${noteShort}`;
+        kb.text(label, `ap:${photoDraftId}:${e.id}`).row();
+      }
+
+      const lines = [
+        "📷 <b>Đã nhận ảnh hoá đơn</b> (giữ trong 10 phút).",
+        "• Nhắn nội dung giao dịch để tạo khoản mới (VD: <code>chi hộ Minh 150k tiền cơm</code>)",
+      ];
+      if (quickTargets.length > 0) {
+        lines.push("• Hoặc bấm chọn 1 khoản đã ghi bên dưới để <b>gắn ảnh bill vào sau</b>:");
+      }
+
+      await ctx.reply(lines.join("\n"), {
+        parse_mode: "HTML",
+        reply_markup: quickTargets.length > 0 ? kb : undefined,
+      });
       return;
     }
 
@@ -500,6 +561,17 @@ export async function createCoreBot(
     }
 
     const now = nowFn();
+
+    // Allow cancelling an active attach_photo prompt
+    const activeAttach = await findActiveDraftByType(env.DB, "attach_photo", now);
+    if (
+      activeAttach &&
+      (text.toLowerCase() === "huỷ" || text.toLowerCase() === "huy")
+    ) {
+      await deleteDraft(env.DB, activeAttach.id);
+      await ctx.reply("Đã huỷ thêm ảnh bill.");
+      return;
+    }
 
     // Check if user is replying to an active edit prompt (no AI call!)
     const activeEdit = await findActiveDraftByType(env.DB, "edit_input", now);
@@ -718,11 +790,36 @@ export async function createCoreBot(
       return;
     }
 
-    // 7. Edit field action: ef:<entryId>:<amt|note|per|flip>:<cardDraftId|0>
+    // 7. Edit field action: ef:<entryId>:<amt|note|per|flip|photo>:<cardDraftId|0>
     if (action === "ef" && parts[1] && parts[2]) {
       const entryId = Number(parts[1]);
       const field = parts[2];
       const cardDraftId = parts[3] && parts[3] !== "0" ? parts[3] : null;
+
+      if (field === "photo") {
+        const rows = await getEntriesByIds(env.DB, [entryId]);
+        const entry = rows[0];
+        if (!entry || entry.deleted_at) {
+          await ctx.answerCallbackQuery({ text: "Không tìm thấy giao dịch." });
+          return;
+        }
+        await createDraft(
+          env.DB,
+          {
+            type: "attach_photo",
+            entry_id: entryId,
+            card_draft_id: cardDraftId,
+          },
+          PHOTO_DRAFT_TTL_SECONDS,
+          now,
+        );
+        await ctx.answerCallbackQuery();
+        await ctx.reply(
+          `📷 Hãy gửi <b>ảnh bill</b> cho khoản ${formatEntryStatementHtml(entry.person_name, entry.kind, entry.amount)} (hoặc nhắn <code>huỷ</code>):`,
+          { parse_mode: "HTML" },
+        );
+        return;
+      }
 
       if (field === "flip") {
         const flipped = await flipEntries(env.DB, [entryId]);
@@ -1137,6 +1234,50 @@ export async function createCoreBot(
         await ctx.editMessageText(voidText, { parse_mode: "HTML" });
       }
       await ctx.answerCallbackQuery({ text: "Đã huỷ phiếu." });
+      return;
+    }
+
+    // 15. View attached bill photo: ep:<entryId>
+    if (action === "ep" && parts[1]) {
+      const entryId = Number(parts[1]);
+      const rows = await getEntriesByIds(env.DB, [entryId]);
+      const entry = rows[0];
+      if (!entry || entry.deleted_at || !entry.photo_file_id) {
+        await ctx.answerCallbackQuery({ text: "Khoản này chưa có ảnh bill." });
+        return;
+      }
+      const notePart = entry.note ? ` — ${escapeHtml(entry.note)}` : "";
+      await ctx.answerCallbackQuery();
+      await ctx.replyWithPhoto(entry.photo_file_id, {
+        caption: `📎 <b>Ảnh bill</b> • ${formatEntryStatementHtml(entry.person_name, entry.kind, entry.amount)}${notePart}`,
+        parse_mode: "HTML",
+      });
+      return;
+    }
+
+    // 16. Quick-attach a sent photo draft to an existing entry: ap:<photoDraftId>:<entryId>
+    if (action === "ap" && parts[1] && parts[2]) {
+      const photoDraftId = parts[1];
+      const entryId = Number(parts[2]);
+      const draft = await getDraft(env.DB, photoDraftId, now);
+      if (!draft || draft.type !== "photo") {
+        await ctx.answerCallbackQuery({ text: "Ảnh tạm đã hết hạn, hãy gửi lại ảnh." });
+        return;
+      }
+      const updated = await updateEntry(env.DB, entryId, {
+        photo_file_id: draft.photo_file_id,
+      });
+      if (!updated) {
+        await ctx.answerCallbackQuery({ text: "Không tìm thấy giao dịch này." });
+        return;
+      }
+      await deleteDraft(env.DB, photoDraftId);
+      const notePart = updated.note ? ` — ${escapeHtml(updated.note)}` : "";
+      await ctx.editMessageText(
+        `✅ Đã gắn ảnh bill vào khoản:\n• ${formatEntryStatementHtml(updated.person_name, updated.kind, updated.amount)}${notePart} 📎`,
+        { parse_mode: "HTML" },
+      );
+      await ctx.answerCallbackQuery({ text: "Đã gắn ảnh bill!" });
       return;
     }
 

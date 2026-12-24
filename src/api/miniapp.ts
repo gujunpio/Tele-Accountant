@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import {
+  getEntriesByIds,
   getOpenBalances,
   getOrCreatePerson,
   getPersonById,
@@ -63,6 +64,7 @@ const PatchEntryBodySchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
   person_id: z.number().int().positive().optional(),
+  photo_file_id: z.string().min(1).max(300).nullable().optional(),
 });
 
 const CreateSettlementBodySchema = z.object({
@@ -303,6 +305,149 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
     const changed = await restoreEntries(c.env.DB, [entryId]);
     const balances = await getOpenBalances(c.env.DB);
     return c.json({ ok: true, restored: changed > 0, entryId, balances });
+  });
+
+  // 6b. View an entry's attached bill photo (proxied securely from Telegram file storage)
+  api.get("/entries/:id/photo", async (c) => {
+    const entryId = Number(c.req.param("id"));
+    if (!Number.isInteger(entryId) || entryId <= 0) {
+      return c.json({ ok: false, error: "Invalid entry ID" }, 400);
+    }
+
+    const rows = await getEntriesByIds(c.env.DB, [entryId]);
+    const entry = rows[0];
+    if (!entry || entry.deleted_at || !entry.photo_file_id) {
+      return c.json({ ok: false, error: "Chưa có ảnh bill cho khoản này" }, 404);
+    }
+
+    const getFileRes = await fetchImpl(
+      `https://api.telegram.org/bot${c.env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(entry.photo_file_id)}`,
+    );
+    const getFileJson = (await getFileRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      result?: { file_path?: string };
+      description?: string;
+    };
+    const filePath = getFileJson.result?.file_path;
+    if (!getFileRes.ok || !getFileJson.ok || !filePath) {
+      return c.json(
+        {
+          ok: false,
+          error: `Không tải được thông tin ảnh từ Telegram: ${getFileJson.description ?? getFileRes.status}`,
+        },
+        502,
+      );
+    }
+
+    const fileRes = await fetchImpl(
+      `https://api.telegram.org/file/bot${c.env.TELEGRAM_BOT_TOKEN}/${filePath}`,
+    );
+    if (!fileRes.ok) {
+      return c.json({ ok: false, error: "Không tải được ảnh bill" }, 502);
+    }
+
+    const ext = filePath.split(".").pop()?.toLowerCase();
+    const fallbackType =
+      ext === "png"
+        ? "image/png"
+        : ext === "webp"
+          ? "image/webp"
+          : "image/jpeg";
+    const contentType =
+      fileRes.headers.get("Content-Type")?.startsWith("image/")
+        ? fileRes.headers.get("Content-Type")!
+        : fallbackType;
+
+    const bytes = await fileRes.arrayBuffer();
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": contentType,
+        "Cache-Control": "private, max-age=3600",
+      },
+    });
+  });
+
+  // 6c. Upload or replace a bill photo for an existing entry (stored on Telegram, file_id saved in D1)
+  api.post("/entries/:id/photo", async (c) => {
+    const entryId = Number(c.req.param("id"));
+    if (!Number.isInteger(entryId) || entryId <= 0) {
+      return c.json({ ok: false, error: "Invalid entry ID" }, 400);
+    }
+
+    const rows = await getEntriesByIds(c.env.DB, [entryId]);
+    const entry = rows[0];
+    if (!entry || entry.deleted_at) {
+      return c.json({ ok: false, error: "Không tìm thấy giao dịch" }, 404);
+    }
+
+    const formData = await c.req.formData();
+    const file = formData.get("photo");
+    if (!file || typeof file === "string") {
+      return c.json({ ok: false, error: "Thiếu file ảnh bill" }, 400);
+    }
+
+    const chatId = c.env.ALLOWED_TELEGRAM_USER_ID?.trim();
+    if (!chatId) {
+      return c.json({ ok: false, error: "Missing chat ID" }, 500);
+    }
+
+    const notePart = entry.note ? ` — ${escapeHtml(entry.note)}` : "";
+    const caption = `📎 <b>Ảnh bill</b> cho khoản #${entry.id} • <b>${escapeHtml(entry.person_name)}</b> ${formatVnd(entry.amount)}${notePart}`;
+
+    const tgForm = new FormData();
+    tgForm.append("chat_id", chatId);
+    tgForm.append("photo", file, `bill-${entry.id}.jpg`);
+    tgForm.append("caption", caption);
+    tgForm.append("parse_mode", "HTML");
+    tgForm.append("disable_notification", "true");
+
+    const tgRes = await fetchImpl(
+      `https://api.telegram.org/bot${c.env.TELEGRAM_BOT_TOKEN}/sendPhoto`,
+      {
+        method: "POST",
+        body: tgForm,
+      },
+    );
+    const tgJson = (await tgRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      result?: { photo?: Array<{ file_id: string }> };
+      description?: string;
+    };
+    const photos = tgJson.result?.photo;
+    const bestFileId = photos?.[photos.length - 1]?.file_id;
+    if (!tgRes.ok || !tgJson.ok || !bestFileId) {
+      return c.json(
+        {
+          ok: false,
+          error: `Tải ảnh lên Telegram thất bại: ${tgJson.description ?? tgRes.status}`,
+        },
+        502,
+      );
+    }
+
+    const updated = await updateEntry(c.env.DB, entryId, {
+      photo_file_id: bestFileId,
+    });
+
+    return c.json({ ok: true, entry: updated });
+  });
+
+  // 6d. Remove bill photo reference from an entry
+  api.delete("/entries/:id/photo", async (c) => {
+    const entryId = Number(c.req.param("id"));
+    if (!Number.isInteger(entryId) || entryId <= 0) {
+      return c.json({ ok: false, error: "Invalid entry ID" }, 400);
+    }
+
+    const updated = await updateEntry(c.env.DB, entryId, {
+      photo_file_id: null,
+    });
+    if (!updated) {
+      return c.json({ ok: false, error: "Không tìm thấy giao dịch" }, 404);
+    }
+
+    return c.json({ ok: true, entry: updated });
   });
 
   // 7. Settlement preview (does not create DB record yet)
