@@ -106,4 +106,17 @@ export type DraftPayload =
       type: "attach_photo";
       entry_id: number;
       card_draft_id: string | null;
+    }
+  | {
+      type: "ocr_pending";
+      photo_file_id: string;
+      source_update_id: number | null;
+      amount: number | null;
+      date: string;
+      note: string;
+      kind: EntryKind | null;
+      people: string[];
+      is_bank_notification: boolean;
+      summary: string;
+      awaiting_field: "person" | "note" | "amount" | null;
     };

@@ -330,7 +330,10 @@ describe("Bill photo attach-later, view, and delete", () => {
     expect((await getEntriesByIds(db, OWNER_ID, [entry2Id]))[0]?.photo_file_id).toBe(
       "photo_for_entry2",
     );
-    // Zero AI calls across the entire attach-later flow!
-    expect(aiMock).not.toHaveBeenCalled();
+    // Zero OpenRouter AI calls across the entire attach-later flow (only Telegram getFile probe when photo has no caption)
+    const openRouterCalls = aiMock.mock.calls.filter(([url]) =>
+      String(url).includes("openrouter.ai"),
+    );
+    expect(openRouterCalls).toHaveLength(0);
   });
 });

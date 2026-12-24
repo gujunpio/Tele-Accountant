@@ -296,22 +296,62 @@
             </div>
           </div>
 
+          <div id="member-sub-card" class="card hidden">
+            <div class="row-between">
+              <div class="field-label" style="margin:0;">📅 Gói sử dụng</div>
+              <strong id="member-sub-badge" class="hint-text"></strong>
+            </div>
+            <div id="member-sub-desc" class="hint-text" style="margin-top:6px;"></div>
+            <div style="margin-top:10px;">
+              <button type="button" id="toggle-renewal-qr-btn" class="btn-secondary btn-block">
+                💳 Hiện mã QR duy trì sử dụng
+              </button>
+            </div>
+            <div id="renewal-qr-box" class="invoice-qr-frame hidden">
+              <img id="renewal-qr-img" alt="Mã QR duy trì sử dụng" />
+              <div id="renewal-bank-grid" class="bank-grid"></div>
+              <div class="two-col" style="margin-top:10px;">
+                <button type="button" id="copy-renewal-memo-btn" class="btn-secondary">
+                  📋 Copy nội dung CK
+                </button>
+                <button type="button" id="notify-renewal-paid-btn" class="btn-primary-sm">
+                  ✅ Tôi đã chuyển khoản
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div class="card">
             <div class="row-between">
-              <div class="field-label" style="margin:0;">Hạn mức phân tích AI hôm nay</div>
-              <strong id="ai-quota-text" class="hint-text">0 / 50</strong>
+              <div class="field-label" style="margin:0;">Phân tích AI hôm nay</div>
+              <strong id="ai-quota-text" class="hint-text">0 lượt (Không giới hạn)</strong>
             </div>
             <div class="hint-text" style="margin-top:6px;">
-              Nhập tay qua Mini App luôn không giới hạn. Hạn mức AI tự đặt lại mỗi ngày.
+              Hỗ trợ đọc tin nhắn tự nhiên và AI OCR đọc ảnh hoá đơn / bill.
             </div>
           </div>
 
           <div id="admin-team-card" class="card hidden">
             <div class="row-between">
-              <div class="field-label" style="margin:0;">👑 Quản lý thành viên Team</div>
+              <div class="field-label" style="margin:0;">👑 Cấu hình gói &amp; Thành viên Team</div>
               <button type="button" id="refresh-team-btn" class="btn-link">Làm mới</button>
             </div>
-            <div id="admin-team-list" class="stack-list" style="margin-top:10px;"></div>
+            <div class="sub-config-box">
+              <div class="two-col">
+                <div>
+                  <label class="field-label" for="admin-sub-fee">Mức duy trì (VNĐ)</label>
+                  <input id="admin-sub-fee" type="number" min="1000" step="1000" class="text-input" />
+                </div>
+                <div>
+                  <label class="field-label" for="admin-sub-days">Số ngày / chu kỳ</label>
+                  <input id="admin-sub-days" type="number" min="1" max="365" class="text-input" />
+                </div>
+              </div>
+              <button type="button" id="save-sub-config-btn" class="btn-secondary btn-block" style="margin-top:8px;">
+                💾 Lưu mức duy trì
+              </button>
+            </div>
+            <div id="admin-team-list" class="stack-list" style="margin-top:12px;"></div>
           </div>
         </section>
       </main>

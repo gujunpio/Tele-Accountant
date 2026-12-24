@@ -34,7 +34,8 @@
   const state = {
     today: "",
     user: null,
-    aiUsage: { used: 0, limit: 50 },
+    aiUsage: { used: 0, limit: 0 },
+    subscription: null,
     teamUsers: null,
     people: [],
     balances: [],
@@ -266,6 +267,7 @@
     }
     if (data.user) state.user = data.user;
     if (data.aiUsage) state.aiUsage = data.aiUsage;
+    if (data.subscription !== undefined) state.subscription = data.subscription;
     if (data.teamUsers !== undefined) state.teamUsers = data.teamUsers;
     if (Array.isArray(data.people)) state.people = data.people;
     if (Array.isArray(data.balances)) state.balances = data.balances;
@@ -1773,36 +1775,114 @@
     }
 
     document.getElementById("ai-quota-text").textContent =
-      `${state.aiUsage.used} / ${state.aiUsage.limit} lượt`;
+      state.aiUsage.limit > 0
+        ? `${state.aiUsage.used} / ${state.aiUsage.limit} lượt`
+        : `${state.aiUsage.used} lượt (Không giới hạn)`;
+
+    // Member subscription card
+    const subCard = document.getElementById("member-sub-card");
+    if (u && u.role !== "admin") {
+      subCard.classList.remove("hidden");
+      const badgeEl = document.getElementById("member-sub-badge");
+      const descEl = document.getElementById("member-sub-desc");
+      const expStr = u.expires_at ? formatDateShort(u.expires_at) : "—";
+      if (u.is_expired) {
+        badgeEl.textContent = "⚠️ Đã hết hạn";
+        badgeEl.style.color = "var(--neg)";
+        descEl.textContent = `Gói sử dụng đã hết hạn vào ${expStr}. Bạn vẫn xem sổ cũ bình thường; chuyển khoản để duy trì tiếp.`;
+      } else if (u.days_remaining !== null) {
+        badgeEl.textContent =
+          u.plan === "trial"
+            ? `🎁 Dùng thử • Còn ${u.days_remaining} ngày`
+            : `✅ Còn ${u.days_remaining} ngày`;
+        badgeEl.style.color = "var(--pos)";
+        descEl.textContent = `Hạn sử dụng đến hết ngày ${expStr}.`;
+      } else {
+        badgeEl.textContent = "✅ Đang hoạt động";
+        descEl.textContent = "";
+      }
+
+      if (state.subscription) {
+        const sub = state.subscription;
+        document.getElementById("toggle-renewal-qr-btn").textContent =
+          `💳 Hiện mã QR duy trì (${formatMoney(sub.feeVnd)} / ${sub.days} ngày)`;
+        const grid = document.getElementById("renewal-bank-grid");
+        grid.textContent = "";
+        if (sub.adminBank) {
+          const rows = [
+            ["Ngân hàng", sub.adminBank.bankId],
+            ["Số tài khoản", sub.adminBank.accountNo],
+            ["Chủ tài khoản", sub.adminBank.accountName],
+            ["Số tiền", formatMoney(sub.feeVnd)],
+            ["Nội dung CK", sub.memo || ""],
+          ];
+          for (const [k, v] of rows) {
+            const br = el("div", "bank-row");
+            br.appendChild(el("span", "bank-key", k));
+            br.appendChild(el("span", "bank-val", v));
+            grid.appendChild(br);
+          }
+        }
+      }
+    } else {
+      subCard.classList.add("hidden");
+    }
 
     const adminCard = document.getElementById("admin-team-card");
     const teamList = document.getElementById("admin-team-list");
     if (u && u.role === "admin" && Array.isArray(state.teamUsers)) {
       adminCard.classList.remove("hidden");
+      if (state.subscription) {
+        document.getElementById("admin-sub-fee").value = String(
+          state.subscription.feeVnd || 19000,
+        );
+        document.getElementById("admin-sub-days").value = String(
+          state.subscription.days || 30,
+        );
+      }
       teamList.textContent = "";
       for (const m of state.teamUsers) {
         const row = el("div", "manage-person-row");
         const top = el("div", "row-between");
         const handle = m.username ? ` (@${m.username})` : "";
         top.appendChild(el("strong", "", `${m.display_name}${handle}`));
-        const badge =
-          m.role === "admin"
-            ? "👑 Admin"
-            : m.status === "active"
-              ? "✅ Hoạt động"
-              : m.status === "pending"
-                ? "⏳ Chờ duyệt"
-                : "🔒 Đã khoá";
+        let badge;
+        if (m.role === "admin") {
+          badge = "👑 Admin (Vĩnh viễn)";
+        } else if (m.status === "pending") {
+          badge = "⏳ Chờ duyệt";
+        } else if (m.status === "blocked") {
+          badge = "🔒 Đã khoá";
+        } else if (m.is_expired) {
+          badge = `⚠️ Hết hạn (${formatDateShort(m.expires_at)})`;
+        } else if (m.days_remaining !== null && m.expires_at) {
+          badge = `✅ Còn ${m.days_remaining}d (${formatDateShort(m.expires_at)})`;
+        } else {
+          badge = "✅ Hoạt động";
+        }
         top.appendChild(el("span", "hint-text", badge));
         row.appendChild(top);
+
+        const meta = el(
+          "div",
+          "hint-text",
+          `ID: ${m.telegram_user_id} • AI tháng này: ${m.monthly_ai_used || 0} lượt`,
+        );
+        row.appendChild(meta);
 
         if (m.role !== "admin") {
           const actions = el("div", "manage-person-actions");
           if (m.status !== "active") {
-            const okBtn = el("button", "entry-btn photo-has", "✅ Duyệt / Mở lại");
+            const okBtn = el("button", "entry-btn photo-has", "✅ Duyệt (+30d free)");
             okBtn.type = "button";
             okBtn.addEventListener("click", () => updateTeamMemberStatus(m.telegram_user_id, "active"));
             actions.appendChild(okBtn);
+          } else {
+            const extDays = (state.subscription && state.subscription.days) || 30;
+            const extBtn = el("button", "entry-btn photo-has", `📅 +${extDays} ngày`);
+            extBtn.type = "button";
+            extBtn.addEventListener("click", () => extendTeamMember(m.telegram_user_id, extDays));
+            actions.appendChild(extBtn);
           }
           if (m.status !== "blocked") {
             const blockBtn = el("button", "entry-btn danger", "🔒 Khoá");
@@ -1818,6 +1898,84 @@
       adminCard.classList.add("hidden");
     }
   }
+
+  async function extendTeamMember(userId, days) {
+    try {
+      const res = await apiRequest(`/api/app/admin/users/${userId}/extend`, {
+        method: "POST",
+        json: { days },
+      });
+      haptic("success");
+      state.teamUsers = res.teamUsers;
+      renderSettingsTab();
+      showToast(`Đã cộng +${days} ngày và báo cho thành viên!`);
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Gia hạn thất bại");
+    }
+  }
+
+  document.getElementById("toggle-renewal-qr-btn").addEventListener("click", () => {
+    const box = document.getElementById("renewal-qr-box");
+    const isHidden = box.classList.toggle("hidden");
+    if (!isHidden) {
+      const img = document.getElementById("renewal-qr-img");
+      const q = new URLSearchParams({ initData: getInitData(), v: String(Date.now()) });
+      img.src = `/api/app/subscription/qr-proxy?${q.toString()}`;
+    }
+  });
+
+  document.getElementById("copy-renewal-memo-btn").addEventListener("click", async () => {
+    const memo = state.subscription && state.subscription.memo;
+    if (!memo) return;
+    try {
+      await navigator.clipboard.writeText(memo);
+      haptic("success");
+      showToast("Đã copy nội dung chuyển khoản!");
+    } catch {
+      showToast(memo);
+    }
+  });
+
+  document.getElementById("notify-renewal-paid-btn").addEventListener("click", async () => {
+    const btn = document.getElementById("notify-renewal-paid-btn");
+    btn.disabled = true;
+    try {
+      await apiRequest("/api/app/subscription/notify-paid", { method: "POST" });
+      haptic("success");
+      showToast("Đã báo quản trị viên! Tài khoản sẽ được cộng ngày ngay khi xác nhận.");
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Không gửi được thông báo");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("save-sub-config-btn").addEventListener("click", async () => {
+    const feeVnd = Number(document.getElementById("admin-sub-fee").value);
+    const days = Number(document.getElementById("admin-sub-days").value);
+    if (!Number.isFinite(feeVnd) || feeVnd < 1000 || !Number.isFinite(days) || days < 1) {
+      showToast("Vui lòng nhập số tiền (>= 1.000đ) và số ngày hợp lệ");
+      return;
+    }
+    try {
+      const res = await apiRequest("/api/app/admin/subscription-config", {
+        method: "PATCH",
+        json: { feeVnd: Math.round(feeVnd), days: Math.round(days) },
+      });
+      haptic("success");
+      if (state.subscription) {
+        state.subscription.feeVnd = res.config.feeVnd;
+        state.subscription.days = res.config.days;
+      }
+      renderSettingsTab();
+      showToast(`Đã lưu: ${formatMoney(res.config.feeVnd)} / ${res.config.days} ngày`);
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Lưu cấu hình thất bại");
+    }
+  });
 
   async function updateTeamMemberStatus(userId, status) {
     try {

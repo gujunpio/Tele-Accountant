@@ -8,6 +8,7 @@ import { markUpdateProcessed, pingD1 } from "./db/updates";
 import { getUserById } from "./db/users";
 import type { Env } from "./env";
 import { sendWeeklyBackup } from "./ledger/export";
+import { sendDailyRenewalReminders } from "./ledger/subscription";
 import { verifyWebhookSecret } from "./utils/security";
 
 export interface AppOptions {
@@ -25,7 +26,7 @@ export function createApp(options: AppOptions = {}) {
       const d1 = await pingD1(c.env.DB);
       return c.json({
         ok: true,
-        phase: 5,
+        phase: 6,
         colo: cf?.colo ?? "local",
         d1,
       });
@@ -33,7 +34,7 @@ export function createApp(options: AppOptions = {}) {
       return c.json(
         {
           ok: false,
-          phase: 5,
+          phase: 6,
           colo: cf?.colo ?? "local",
           error: err instanceof Error ? err.message : String(err),
         },
@@ -153,11 +154,24 @@ export default {
     ctx: ExecutionContext,
   ): Promise<void> {
     ctx.waitUntil(
-      sendWeeklyBackup(env).then((res) => {
-        if (!res.ok) {
-          console.error("Weekly backup failed:", res.error);
+      (async () => {
+        const now = new Date();
+        // 1. Daily renewal reminder check (08:00 Asia/Ho_Chi_Minh)
+        try {
+          await sendDailyRenewalReminders(env, { now });
+        } catch (err) {
+          console.error("Daily renewal reminders failed:", err);
         }
-      }),
+
+        // 2. Weekly CSV backup on Mondays (Vietnam time = UTC + 7h)
+        const vnDate = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+        if (vnDate.getUTCDay() === 1) {
+          const res = await sendWeeklyBackup(env, { now });
+          if (!res.ok) {
+            console.error("Weekly backup failed:", res.error);
+          }
+        }
+      })(),
     );
   },
 };

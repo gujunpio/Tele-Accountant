@@ -758,6 +758,14 @@ body {
   text-align: left;
 }
 
+.sub-config-box {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
 .empty-state {
   text-align: center;
   padding: 28px 16px;

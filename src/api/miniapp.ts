@@ -25,10 +25,16 @@ import {
 } from "../db/settlements";
 import {
   ensureAdminBootstrapped,
+  extendUserSubscription,
   getDailyAiUsage,
+  getDaysRemaining,
+  getMonthlyAiUsageMap,
+  getSubscriptionConfig,
   getUserById,
+  isSubscriptionExpired,
   listAllUsers,
   setUserStatus,
+  updateSubscriptionConfig,
   updateUserProfileSettings,
   userToBankConfig,
   type UserProfile,
@@ -42,8 +48,13 @@ import {
   formatPeriodLabel,
 } from "../invoice/vietqr";
 import { computeEqualSplit } from "../ledger/split";
+import {
+  getMemberRenewalInfo,
+  notifyAdminOfRenewalTransfer,
+  notifyMemberSubscriptionExtended,
+} from "../ledger/subscription";
 import type { EntryRow, ResolvedEntryInput } from "../ledger/types";
-import { formatVnd, todayInVietnam } from "../utils/format";
+import { formatDateShort, formatVnd, todayInVietnam } from "../utils/format";
 import { escapeHtml } from "../utils/security";
 import { verifyTelegramInitData } from "../utils/telegram-auth";
 import { getUserStaticQrPageUrl } from "./static-qr";
@@ -110,6 +121,15 @@ const AdminStatusBodySchema = z.object({
   status: z.enum(["active", "blocked"]),
 });
 
+const AdminExtendBodySchema = z.object({
+  days: z.number().int().min(1).max(365).default(30),
+});
+
+const AdminSubConfigBodySchema = z.object({
+  feeVnd: z.number().int().min(1000).max(50_000_000).optional(),
+  days: z.number().int().min(1).max(365).optional(),
+});
+
 async function getEntriesForPersonAll(
   db: D1Database,
   ownerUserId: number,
@@ -135,13 +155,18 @@ async function getEntriesForPersonAll(
   return res.results ?? [];
 }
 
-function serializeProfile(user: UserProfile, env: Env) {
+function serializeProfile(user: UserProfile, env: Env, todayVn: string) {
+  const daysRemaining = getDaysRemaining(user, todayVn);
   return {
     telegram_user_id: user.telegram_user_id,
     display_name: user.display_name,
     username: user.username,
     role: user.role,
     status: user.status,
+    plan: user.plan,
+    expires_at: user.expires_at,
+    days_remaining: daysRemaining,
+    is_expired: isSubscriptionExpired(user, todayVn),
     bank_id: user.bank_id,
     bank_account_no: user.bank_account_no,
     bank_account_name: user.bank_account_name,
@@ -151,6 +176,26 @@ function serializeProfile(user: UserProfile, env: Env) {
     static_qr_url: getUserStaticQrPageUrl(env, user),
     daily_ai_limit: user.daily_ai_limit,
   };
+}
+
+function serializeTeamUsers(
+  users: UserProfile[],
+  monthlyUsage: Map<number, number>,
+  todayVn: string,
+) {
+  return users.map((u) => ({
+    telegram_user_id: u.telegram_user_id,
+    display_name: u.display_name,
+    username: u.username,
+    role: u.role,
+    status: u.status,
+    plan: u.plan,
+    expires_at: u.expires_at,
+    days_remaining: getDaysRemaining(u, todayVn),
+    is_expired: isSubscriptionExpired(u, todayVn),
+    daily_ai_limit: u.daily_ai_limit,
+    monthly_ai_used: monthlyUsage.get(u.telegram_user_id) ?? 0,
+  }));
 }
 
 export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
@@ -203,31 +248,37 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
     const user = c.get("user");
     const ownerId = user.telegram_user_id;
     const today = todayInVietnam(nowFn());
+    const yearMonth = today.slice(0, 7);
 
-    const [people, balances, aiUsed, teamUsers] = await Promise.all([
-      listPeopleWithCounts(c.env.DB, ownerId),
-      getOpenBalances(c.env.DB, ownerId),
-      getDailyAiUsage(c.env.DB, ownerId, today),
-      user.role === "admin" ? listAllUsers(c.env.DB) : Promise.resolve(null),
-    ]);
+    const [people, balances, aiUsed, renewalInfo, teamUsers, monthlyUsage] =
+      await Promise.all([
+        listPeopleWithCounts(c.env.DB, ownerId),
+        getOpenBalances(c.env.DB, ownerId),
+        getDailyAiUsage(c.env.DB, ownerId, today),
+        getMemberRenewalInfo({ db: c.env.DB, env: c.env, user, todayVn: today }),
+        user.role === "admin" ? listAllUsers(c.env.DB) : Promise.resolve(null),
+        user.role === "admin"
+          ? getMonthlyAiUsageMap(c.env.DB, yearMonth)
+          : Promise.resolve(new Map<number, number>()),
+      ]);
 
     return c.json({
       ok: true,
       today,
-      user: serializeProfile(user, c.env),
+      user: serializeProfile(user, c.env, today),
       aiUsage: { used: aiUsed, limit: user.daily_ai_limit },
+      subscription: {
+        feeVnd: renewalInfo.config.feeVnd,
+        days: renewalInfo.config.days,
+        memo: renewalInfo.memo,
+        hasQr: Boolean(renewalInfo.telegramQrPhotoUrl),
+        adminBank: renewalInfo.adminBank,
+      },
       people,
       balances,
       bank: userToBankConfig(user),
       teamUsers: teamUsers
-        ? teamUsers.map((u) => ({
-            telegram_user_id: u.telegram_user_id,
-            display_name: u.display_name,
-            username: u.username,
-            role: u.role,
-            status: u.status,
-            daily_ai_limit: u.daily_ai_limit,
-          }))
+        ? serializeTeamUsers(teamUsers, monthlyUsage, today)
         : undefined,
     });
   });
@@ -259,7 +310,7 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
 
     return c.json({
       ok: true,
-      user: serializeProfile(updated, c.env),
+      user: serializeProfile(updated, c.env, todayInVietnam(nowFn())),
       bank: userToBankConfig(updated),
     });
   });
@@ -315,7 +366,7 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
 
     return c.json({
       ok: true,
-      user: serializeProfile(updated, c.env),
+      user: serializeProfile(updated, c.env, todayInVietnam(nowFn())),
     });
   });
 
@@ -331,7 +382,49 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
     if (!updated) {
       return c.json({ ok: false, error: "Không tìm thấy tài khoản" }, 404);
     }
-    return c.json({ ok: true, user: serializeProfile(updated, c.env) });
+    return c.json({
+      ok: true,
+      user: serializeProfile(updated, c.env, todayInVietnam(nowFn())),
+    });
+  });
+
+  // 1c2. Serve framed renewal VietQR PNG for the current member
+  api.get("/subscription/qr-proxy", async (c) => {
+    const user = c.get("user");
+    const today = todayInVietnam(nowFn());
+    const info = await getMemberRenewalInfo({
+      db: c.env.DB,
+      env: c.env,
+      user,
+      todayVn: today,
+    });
+    if (!info.telegramQrPhotoUrl) {
+      return c.json({ ok: false, error: "Admin chưa cấu hình ngân hàng" }, 400);
+    }
+    const res = await fetchImpl(info.telegramQrPhotoUrl);
+    if (!res.ok) {
+      return c.json({ ok: false, error: "Không tải được ảnh QR" }, 502);
+    }
+    return new Response(res.body, {
+      status: 200,
+      headers: {
+        "Content-Type": res.headers.get("Content-Type") || "image/png",
+        "Cache-Control": "private, max-age=300",
+      },
+    });
+  });
+
+  // 1c3. Member reports renewal transfer from Mini App
+  api.post("/subscription/notify-paid", async (c) => {
+    const user = c.get("user");
+    const today = todayInVietnam(nowFn());
+    await notifyAdminOfRenewalTransfer({
+      env: c.env,
+      member: user,
+      todayVn: today,
+      fetchImpl,
+    });
+    return c.json({ ok: true });
   });
 
   // 1d. Admin: update team member status (approve / block)
@@ -361,11 +454,14 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
       return c.json({ ok: false, error: "Trạng thái không hợp lệ" }, 400);
     }
 
+    const now = nowFn();
+    const today = todayInVietnam(now);
     const updated = await setUserStatus(
       c.env.DB,
       targetId,
       parsed.data.status,
-      nowFn().toISOString(),
+      now.toISOString(),
+      today,
     );
     if (!updated) {
       return c.json({ ok: false, error: "Không tìm thấy thành viên" }, 404);
@@ -374,6 +470,9 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
     // Notify approved user
     if (parsed.data.status === "active") {
       const miniAppUrl = c.env.WORKER_URL?.trim();
+      const trialMsg = updated.expires_at
+        ? `\n🎁 Bạn được tặng <b>30 ngày dùng thử miễn phí</b> (đến hết ${formatDateShort(updated.expires_at)}).`
+        : "";
       try {
         await fetchImpl(
           `https://api.telegram.org/bot${c.env.TELEGRAM_BOT_TOKEN}/sendMessage`,
@@ -382,7 +481,7 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               chat_id: updated.telegram_user_id,
-              text: "🎉 <b>Tài khoản Sổ Chi Hộ của bạn đã được duyệt!</b>\nMở Mini App -> tab <b>Cài đặt</b> để điền STK ngân hàng của bạn hoặc nhắn tin tự nhiên để ghi sổ ngay.",
+              text: `🎉 <b>Tài khoản Sổ Chi Hộ của bạn đã được duyệt!</b>${trialMsg}\nMở Mini App -> tab <b>Cài đặt</b> để điền STK ngân hàng của bạn hoặc nhắn tin tự nhiên để ghi sổ ngay.`,
               parse_mode: "HTML",
               ...(miniAppUrl && miniAppUrl.startsWith("https://")
                 ? {
@@ -406,18 +505,96 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
       }
     }
 
-    const teamUsers = await listAllUsers(c.env.DB);
+    const [teamUsers, monthlyUsage] = await Promise.all([
+      listAllUsers(c.env.DB),
+      getMonthlyAiUsageMap(c.env.DB, today.slice(0, 7)),
+    ]);
     return c.json({
       ok: true,
-      teamUsers: teamUsers.map((u) => ({
-        telegram_user_id: u.telegram_user_id,
-        display_name: u.display_name,
-        username: u.username,
-        role: u.role,
-        status: u.status,
-        daily_ai_limit: u.daily_ai_limit,
-      })),
+      teamUsers: serializeTeamUsers(teamUsers, monthlyUsage, today),
     });
+  });
+
+  // 1d2. Admin: extend a member's subscription by N days
+  api.post("/admin/users/:id/extend", async (c) => {
+    const admin = c.get("user");
+    if (admin.role !== "admin") {
+      return c.json({ ok: false, error: "Chỉ quản trị viên mới có quyền này." }, 403);
+    }
+
+    const targetId = Number(c.req.param("id"));
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return c.json({ ok: false, error: "Invalid user ID" }, 400);
+    }
+
+    let rawBody: unknown = {};
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      rawBody = {};
+    }
+    const parsed = AdminExtendBodySchema.safeParse(rawBody);
+    const days = parsed.success ? parsed.data.days : 30;
+
+    const now = nowFn();
+    const today = todayInVietnam(now);
+    const updated = await extendUserSubscription(
+      c.env.DB,
+      targetId,
+      days,
+      now.toISOString(),
+      today,
+    );
+    if (!updated) {
+      return c.json({ ok: false, error: "Không tìm thấy thành viên" }, 404);
+    }
+
+    try {
+      await notifyMemberSubscriptionExtended({
+        env: c.env,
+        member: updated,
+        daysAdded: days,
+        fetchImpl,
+      });
+    } catch {
+      // Non-fatal
+    }
+
+    const [teamUsers, monthlyUsage] = await Promise.all([
+      listAllUsers(c.env.DB),
+      getMonthlyAiUsageMap(c.env.DB, today.slice(0, 7)),
+    ]);
+    return c.json({
+      ok: true,
+      teamUsers: serializeTeamUsers(teamUsers, monthlyUsage, today),
+    });
+  });
+
+  // 1d3. Admin: update subscription fee & cycle days
+  api.patch("/admin/subscription-config", async (c) => {
+    const admin = c.get("user");
+    if (admin.role !== "admin") {
+      return c.json({ ok: false, error: "Chỉ quản trị viên mới có quyền này." }, 403);
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json({ ok: false, error: "Invalid JSON" }, 400);
+    }
+
+    const parsed = AdminSubConfigBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: "Cấu hình mức duy trì không hợp lệ" }, 400);
+    }
+
+    const config = await updateSubscriptionConfig(
+      c.env.DB,
+      parsed.data,
+      nowFn().toISOString(),
+    );
+    return c.json({ ok: true, config });
   });
 
   // 1e. Rename a person
@@ -538,7 +715,20 @@ export function createMiniAppRouter(options: MiniAppApiOptions = {}) {
 
   // 3. Create 1..N entries
   api.post("/entries", async (c) => {
-    const ownerId = c.get("user").telegram_user_id;
+    const user = c.get("user");
+    const ownerId = user.telegram_user_id;
+    const today = todayInVietnam(nowFn());
+    if (isSubscriptionExpired(user, today)) {
+      return c.json(
+        {
+          ok: false,
+          code: "SUBSCRIPTION_EXPIRED",
+          error:
+            "Gói sử dụng đã hết hạn. Vui lòng vào tab Cài đặt để lấy mã QR duy trì tiếp.",
+        },
+        402,
+      );
+    }
     let rawBody: unknown;
     try {
       rawBody = await c.req.json();

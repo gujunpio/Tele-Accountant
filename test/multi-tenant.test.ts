@@ -89,6 +89,14 @@ describe("Phase 5 migration 0004 data preservation", () => {
       readFileSync(resolve(process.cwd(), "migrations/0004_multi_tenant.sql"), "utf8"),
     );
 
+    // Apply Phase 6 migration 0005 on top of 0004 as well
+    sqlite.exec(
+      readFileSync(
+        resolve(process.cwd(), "migrations/0005_phase6_subscription.sql"),
+        "utf8",
+      ),
+    );
+
     // Zero foreign key violations!
     const fkIssues = sqlite.prepare("PRAGMA foreign_key_check;").all();
     expect(fkIssues).toHaveLength(0);

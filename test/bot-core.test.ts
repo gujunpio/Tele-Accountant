@@ -357,8 +357,11 @@ describe("Phase 1 core bot interactive flows", () => {
       return { ok: true, result: true } as never;
     };
 
-    const aiMock = vi.fn<typeof fetch>().mockResolvedValue(
-      mockOpenRouter({
+    const aiMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      if (String(input).includes("/getFile")) {
+        return new Response(JSON.stringify({ ok: false }), { status: 404 });
+      }
+      return mockOpenRouter({
         items: [
           {
             kind: "lend",
@@ -374,8 +377,8 @@ describe("Phase 1 core bot interactive flows", () => {
         ],
         unclear: null,
         is_bank_notification: false,
-      }),
-    );
+      });
+    });
 
     const app = createApp({
       botOptions: { botInfo: MOCK_BOT_INFO, apiTransformer: transformer },
@@ -412,7 +415,11 @@ describe("Phase 1 core bot interactive flows", () => {
       } as NonNullable<Update["message"]>,
     });
 
-    expect(aiMock).not.toHaveBeenCalled();
+    // When Telegram getFile fails in test stub, zero OpenRouter calls happen and photo falls back to 10-min draft
+    const openRouterCalls = aiMock.mock.calls.filter(([url]) =>
+      String(url).includes("openrouter.ai"),
+    );
+    expect(openRouterCalls).toHaveLength(0);
 
     // Follow-up text attaches best_photo_id
     await post(makeTextUpdate(31, 1001, "chi hộ Huy 60k bún bò"));

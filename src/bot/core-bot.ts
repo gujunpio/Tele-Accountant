@@ -5,7 +5,11 @@ import {
   type Context,
   type Transformer,
 } from "grammy";
-import { parseMessageWithAi } from "../ai/parser";
+import {
+  downloadTelegramPhotoAsDataUrl,
+  parseBillImageWithAi,
+  parseMessageWithAi,
+} from "../ai/parser";
 import { getUserStaticQrPageUrl } from "../api/static-qr";
 import {
   createDraft,
@@ -36,8 +40,11 @@ import {
   consumeDailyAiQuota,
   createPendingUser,
   ensureAdminBootstrapped,
+  extendUserSubscription,
   getAdminUserId,
+  getDaysRemaining,
   getUserById,
+  isSubscriptionExpired,
   listAllUsers,
   setUserStatus,
   userToBankConfig,
@@ -51,13 +58,22 @@ import {
   looksLikeBankNotification,
   normalizeDraftItem,
 } from "../ledger/split";
+import {
+  buildRenewalCaptionHtml,
+  buildRenewalKeyboard,
+  getMemberRenewalInfo,
+  notifyAdminOfRenewalTransfer,
+  notifyMemberSubscriptionExtended,
+} from "../ledger/subscription";
 import type {
   DraftPayload,
   EntryKind,
   PendingDraftItem,
 } from "../ledger/types";
 import {
+  capitalizeSentence,
   flipKind,
+  formatDateShort,
   formatEntryStatementHtml,
   formatVnd,
   parseAmountInput,
@@ -88,6 +104,7 @@ export interface CreateCoreBotOptions {
 }
 
 const PHOTO_DRAFT_TTL_SECONDS = 600;
+const OCR_DRAFT_TTL_SECONDS = 900;
 const CARD_DRAFT_TTL_SECONDS = 7 * 24 * 60 * 60;
 const CLARIFY_DRAFT_TTL_SECONDS = 3600;
 
@@ -227,6 +244,177 @@ export async function createCoreBot(
 
   // ==================== HELPER PIPELINE ====================
 
+  async function replyWithRenewalQr(
+    ctx: BotContext,
+    user: UserProfile,
+    todayVn: string,
+    headline?: string,
+  ): Promise<void> {
+    const info = await getMemberRenewalInfo({
+      db: env.DB,
+      env,
+      user,
+      todayVn,
+    });
+    const caption = buildRenewalCaptionHtml({ user, info, headline });
+    const kb = buildRenewalKeyboard();
+    if (info.telegramQrPhotoUrl) {
+      try {
+        await ctx.replyWithPhoto(info.telegramQrPhotoUrl, {
+          caption,
+          parse_mode: "HTML",
+          reply_markup: kb,
+        });
+        return;
+      } catch (err) {
+        console.error("Failed to send renewal QR photo, falling back to text:", err);
+      }
+    }
+    await ctx.reply(caption, { parse_mode: "HTML", reply_markup: kb });
+  }
+
+  async function ensureSubscriptionActiveOrPrompt(
+    ctx: BotContext,
+    user: UserProfile,
+    todayVn: string,
+  ): Promise<boolean> {
+    if (!isSubscriptionExpired(user, todayVn)) {
+      return true;
+    }
+    await replyWithRenewalQr(
+      ctx,
+      user,
+      todayVn,
+      "⏳ <b>GÓI SỬ DỤNG CỦA BẠN ĐÃ HẾT HẠN</b>",
+    );
+    return false;
+  }
+
+  function renderOcrPendingView(params: {
+    draftId: string;
+    draft: Extract<DraftPayload, { type: "ocr_pending" }>;
+    people: Awaited<ReturnType<typeof listPeople>>;
+    hasRecentEntries: boolean;
+  }): { text: string; reply_markup: InlineKeyboard } {
+    const { draftId, draft, people, hasRecentEntries } = params;
+    const kindLabelMap: Record<EntryKind, string> = {
+      lend: "Bạn chi hộ",
+      borrow: "Bạn nợ",
+      payment_in: "Họ trả bạn",
+      payment_out: "Bạn trả họ",
+    };
+
+    const lines = ["🧾 <b>Đã đọc thông tin từ ảnh bill:</b>"];
+    lines.push(
+      `• Số tiền: <b>${draft.amount ? formatVnd(draft.amount) : "Chưa rõ"}</b>`,
+    );
+    lines.push(`• Ngày: <code>${formatDateShort(draft.date)}</code>`);
+    lines.push(
+      draft.note
+        ? `• Nội dung: <b>${escapeHtml(capitalizeSentence(draft.note))}</b>`
+        : "• Nội dung: <i>(chưa có)</i>",
+    );
+    if (draft.kind) {
+      lines.push(`• Loại: <b>${kindLabelMap[draft.kind]}</b>`);
+    }
+    if (draft.people.length > 0) {
+      lines.push(
+        `• Đối tượng: <b>${escapeHtml(draft.people.join(", "))}</b>`,
+      );
+    }
+
+    const kb = new InlineKeyboard();
+
+    if (!draft.kind) {
+      lines.push("", "👉 Chọn loại giao dịch hoặc nhắn thẳng (VD: <code>chi hộ Minh</code>):");
+      kb.text("➕ Mình chi hộ", `oc:k:${draftId}:lend`)
+        .text("➖ Mình nợ", `oc:k:${draftId}:borrow`)
+        .row()
+        .text("💰 Họ trả mình", `oc:k:${draftId}:payment_in`)
+        .text("💸 Mình trả họ", `oc:k:${draftId}:payment_out`)
+        .row();
+    } else if (draft.people.length === 0) {
+      lines.push(
+        "",
+        "👤 <b>Khoản này liên quan tới ai?</b> Chọn nhanh bên dưới hoặc nhắn tên người mới (VD: <code>Minh</code> hoặc <code>Nam, Lan chia đều</code>):",
+      );
+      const topPeople = people.slice(0, 6);
+      for (let i = 0; i < topPeople.length; i += 2) {
+        const p1 = topPeople[i]!;
+        kb.text(`👤 ${p1.name.slice(0, 16)}`, `oc:p:${draftId}:${p1.id}`);
+        const p2 = topPeople[i + 1];
+        if (p2) {
+          kb.text(`👤 ${p2.name.slice(0, 16)}`, `oc:p:${draftId}:${p2.id}`);
+        }
+        kb.row();
+      }
+    } else if (!draft.note) {
+      lines.push(
+        "",
+        "📝 <b>Bạn muốn ghi nội dung gì cho khoản này?</b> Nhắn nội dung hoặc bấm <b>Lưu luôn</b> bên dưới:",
+      );
+      kb.text("✅ Lưu luôn (không cần ghi chú)", `oc:sv:${draftId}`).row();
+    } else {
+      lines.push("", "Bấm <b>Lưu khoản này</b> hoặc chỉnh lại nếu cần:");
+      kb.text("✅ Lưu khoản này", `oc:sv:${draftId}`).row();
+    }
+
+    kb.text("✏️ Sửa nội dung", `oc:en:${draftId}`)
+      .text("💰 Sửa tiền", `oc:ea:${draftId}`)
+      .row();
+
+    if (hasRecentEntries && !draft.kind && draft.people.length === 0) {
+      kb.text("📎 Gắn ảnh vào khoản đã ghi", `oc:at:${draftId}`).row();
+    }
+    kb.text("❌ Bỏ qua", `oc:x:${draftId}`);
+
+    return { text: lines.join("\n"), reply_markup: kb };
+  }
+
+  async function commitOcrPendingDraft(params: {
+    ctx: BotContext;
+    ownerId: number;
+    draftId: string;
+    draft: Extract<DraftPayload, { type: "ocr_pending" }>;
+    editInPlace: boolean;
+  }): Promise<void> {
+    if (
+      !params.draft.amount ||
+      params.draft.amount <= 0 ||
+      !params.draft.kind ||
+      params.draft.people.length === 0
+    ) {
+      return;
+    }
+    await deleteDraft(env.DB, params.ownerId, params.draftId);
+    const item = normalizeDraftItem({
+      kind: params.draft.kind,
+      people: params.draft.people,
+      amount: Math.round(params.draft.amount),
+      amount_is_total: true,
+      split: "none",
+      include_me: null,
+      split_divisor: null,
+      note: params.draft.note,
+      date: params.draft.date,
+    });
+    await advanceClarifyOrCommit({
+      ctx: params.ctx,
+      ownerId: params.ownerId,
+      draftId: null,
+      payload: {
+        type: "clarify",
+        raw_text: `[Bill OCR] ${params.draft.summary || params.draft.note}`,
+        photo_file_id: params.draft.photo_file_id,
+        source_update_id: params.draft.source_update_id,
+        is_bank_notification: false,
+        confirmed_bank: true,
+        items: [item],
+      },
+      editInPlace: params.editInPlace,
+    });
+  }
+
   async function processTextMessage(
     ctx: BotContext,
     rawText: string,
@@ -239,13 +427,17 @@ export async function createCoreBot(
     const now = nowFn();
     const today = todayInVietnam(now);
 
+    if (!(await ensureSubscriptionActiveOrPrompt(ctx, user, today))) {
+      return;
+    }
+
     try {
       await ctx.replyWithChatAction("typing");
     } catch {
       // Non-fatal
     }
 
-    // Per-user daily AI quota check
+    // Per-user daily AI quota check (limit <= 0 means unlimited, still tracks usage)
     const quota = await consumeDailyAiQuota(
       env.DB,
       ownerId,
@@ -290,6 +482,7 @@ export async function createCoreBot(
       people,
       aliases,
       env,
+      userRole: user.role,
       fetchImpl: options.fetchImpl,
     });
 
@@ -500,6 +693,7 @@ export async function createCoreBot(
 
   bot.command("start", async (ctx) => {
     const user = getOwner(ctx);
+    const today = todayInVietnam(nowFn());
     const miniAppUrl = env.WORKER_URL?.trim();
     const kb =
       miniAppUrl && miniAppUrl.startsWith("https://")
@@ -514,7 +708,7 @@ export async function createCoreBot(
       "• <code>nợ Hùng 200k vé xe</code>",
       "• <code>Nam trả mình 100k</code>",
       "• <code>trả hộ Nam, Lan ăn trưa 150k chia 3</code>",
-      "• Hoặc gửi ảnh hoá đơn kèm chú thích",
+      "• Hoặc gửi <b>ảnh hoá đơn / bill</b> — bot tự đọc số tiền, ngày tháng &amp; hỏi bổ sung!",
       "",
       "<b>Lệnh nhanh:</b>",
       "• /no — Xem công nợ đang mở theo từng người",
@@ -523,6 +717,29 @@ export async function createCoreBot(
       "• /xuat — Xuất toàn bộ sổ ra file CSV",
     ];
 
+    if (user.role === "admin") {
+      lines.push("• /thanhvien — Quản lý, duyệt &amp; gia hạn thành viên");
+    } else {
+      lines.push("• /giahan — Xem hạn sử dụng &amp; mã QR duy trì");
+      const daysLeft = getDaysRemaining(user, today);
+      if (daysLeft !== null && user.expires_at) {
+        const exp = formatDateShort(user.expires_at);
+        if (daysLeft < 0) {
+          lines.push(
+            "",
+            `⏳ <i>Gói sử dụng đã hết hạn (${exp}). Gõ /giahan để lấy mã QR duy trì.</i>`,
+          );
+        } else {
+          const planLabel =
+            user.plan === "trial" ? "Dùng thử miễn phí" : "Đang hoạt động";
+          lines.push(
+            "",
+            `📅 <i>${planLabel}: còn <b>${daysLeft} ngày</b> (đến ${exp}).</i>`,
+          );
+        }
+      }
+    }
+
     if (!user.bank_account_no) {
       lines.push(
         "",
@@ -530,14 +747,22 @@ export async function createCoreBot(
       );
     }
 
-    if (user.role === "admin") {
-      lines.push("• /thanhvien — Quản lý &amp; duyệt thành viên dùng chung bot");
-    }
-
     await ctx.reply(lines.join("\n"), {
       parse_mode: "HTML",
       reply_markup: kb,
     });
+  });
+
+  bot.command(["giahan", "goi"], async (ctx) => {
+    const user = getOwner(ctx);
+    const today = todayInVietnam(nowFn());
+    if (user.role === "admin" || user.plan === "lifetime") {
+      await ctx.reply(
+        "👑 Bạn là quản trị viên — tài khoản của bạn không giới hạn thời gian sử dụng.",
+      );
+      return;
+    }
+    await replyWithRenewalQr(ctx, user, today);
   });
 
   bot.command("no", async (ctx) => {
@@ -594,19 +819,27 @@ export async function createCoreBot(
       return;
     }
 
+    const today = todayInVietnam(nowFn());
     const users = await listAllUsers(env.DB);
     const lines = ["👥 <b>Danh sách thành viên Sổ Chi Hộ</b>", ""];
     const kb = new InlineKeyboard();
 
     for (const u of users) {
-      const badge =
-        u.role === "admin"
-          ? "👑 Admin"
-          : u.status === "active"
-            ? "✅ Đang hoạt động"
-            : u.status === "pending"
-              ? "⏳ Chờ duyệt"
-              : "🔒 Đã khoá";
+      const daysLeft = getDaysRemaining(u, today);
+      let badge: string;
+      if (u.role === "admin") {
+        badge = "👑 Admin (Vĩnh viễn)";
+      } else if (u.status === "pending") {
+        badge = "⏳ Chờ duyệt";
+      } else if (u.status === "blocked") {
+        badge = "🔒 Đã khoá";
+      } else if (daysLeft !== null && daysLeft < 0) {
+        badge = `⚠️ Hết hạn (${formatDateShort(u.expires_at!)})`;
+      } else if (daysLeft !== null && u.expires_at) {
+        badge = `✅ Còn ${daysLeft} ngày (${formatDateShort(u.expires_at)})`;
+      } else {
+        badge = "✅ Đang hoạt động";
+      }
       const handle = u.username ? ` (@${escapeHtml(u.username)})` : "";
       lines.push(
         `• <b>${escapeHtml(u.display_name)}</b>${handle} — ${badge} (<code>${u.telegram_user_id}</code>)`,
@@ -618,7 +851,9 @@ export async function createCoreBot(
             .text("❌ Từ chối", `adm:no:${u.telegram_user_id}`)
             .row();
         } else if (u.status === "active") {
-          kb.text(`🔒 Khoá ${u.display_name.slice(0, 14)}`, `adm:no:${u.telegram_user_id}`).row();
+          kb.text(`📅 +30d ${u.display_name.slice(0, 10)}`, `adm:ext:${u.telegram_user_id}:30`)
+            .text("🔒 Khoá", `adm:no:${u.telegram_user_id}`)
+            .row();
         } else {
           kb.text(`🔓 Mở lại ${u.display_name.slice(0, 14)}`, `adm:ok:${u.telegram_user_id}`).row();
         }
@@ -634,15 +869,18 @@ export async function createCoreBot(
   // ==================== PHOTO & TEXT MESSAGES ====================
 
   bot.on("message:photo", async (ctx) => {
-    const ownerId = getOwner(ctx).telegram_user_id;
+    const user = getOwner(ctx);
+    const ownerId = user.telegram_user_id;
     const photos = ctx.message.photo;
     const bestPhoto = photos[photos.length - 1];
     const fileId = bestPhoto?.file_id;
     if (!fileId) return;
 
     const now = nowFn();
+    const today = todayInVietnam(now);
     const caption = ctx.message.caption?.trim() ?? "";
 
+    // 1. Explicit "add bill photo to existing entry" mode — attach directly, no OCR needed
     const activeAttach = await findActiveDraftByType(
       env.DB,
       ownerId,
@@ -689,12 +927,152 @@ export async function createCoreBot(
       return;
     }
 
+    // 2. Subscription expiry check before creating new entries / running Vision OCR
+    if (!(await ensureSubscriptionActiveOrPrompt(ctx, user, today))) {
+      return;
+    }
+
     const isForwarded = Boolean(
       (ctx.message as { forward_origin?: unknown; forward_date?: unknown })
         .forward_origin ||
         (ctx.message as { forward_date?: unknown }).forward_date,
     );
 
+    // 3. Try AI Vision OCR on the photo (prefer medium-high resolution <= 1.5MB for fast OCR)
+    try {
+      await ctx.replyWithChatAction("typing");
+    } catch {
+      // Non-fatal
+    }
+
+    const ocrCandidate =
+      [...photos]
+        .reverse()
+        .find((p) => !p.file_size || p.file_size <= 1_500_000) ?? bestPhoto;
+    const download = await downloadTelegramPhotoAsDataUrl({
+      botToken: env.TELEGRAM_BOT_TOKEN,
+      fileId: ocrCandidate.file_id,
+      fetchImpl: options.fetchImpl,
+    });
+
+    if (download.ok) {
+      const quota = await consumeDailyAiQuota(
+        env.DB,
+        ownerId,
+        today,
+        user.daily_ai_limit,
+      );
+      if (quota.allowed) {
+        const [people, aliases] = await Promise.all([
+          listPeople(env.DB, ownerId),
+          listAliases(env.DB, ownerId),
+        ]);
+        const ocrRes = await parseBillImageWithAi({
+          imageDataUrl: download.dataUrl,
+          caption,
+          today,
+          people,
+          aliases,
+          env,
+          userRole: user.role,
+          fetchImpl: options.fetchImpl,
+        });
+
+        if (!ocrRes.ok) {
+          console.error("Bill Vision OCR failed:", ocrRes.model, ocrRes.error);
+        }
+
+        if (
+          ocrRes.ok &&
+          ocrRes.data &&
+          ocrRes.data.amount &&
+          ocrRes.data.amount > 0
+        ) {
+          const ocr = ocrRes.data;
+          const entryDate = ocr.date ?? today;
+
+          // If OCR + caption already extracted BOTH amount and people -> go straight into clarify/commit pipeline!
+          if (ocr.people.length > 0) {
+            const item = normalizeDraftItem({
+              kind: ocr.kind ?? null,
+              people: ocr.people,
+              amount: Math.round(ocr.amount!),
+              amount_is_total: ocr.amount_is_total,
+              split: ocr.split,
+              include_me: ocr.include_me,
+              split_divisor: ocr.split_divisor ?? null,
+              note: ocr.note ?? "",
+              date: entryDate,
+            });
+            await advanceClarifyOrCommit({
+              ctx,
+              ownerId,
+              draftId: null,
+              payload: {
+                type: "clarify",
+                raw_text: caption || `[Bill OCR] ${ocr.summary || ocr.note}`,
+                photo_file_id: fileId,
+                source_update_id: ctx.update.update_id,
+                is_bank_notification:
+                  Boolean(ocr.is_bank_notification) || isForwarded,
+                confirmed_bank: !Boolean(ocr.is_bank_notification) && !isForwarded,
+                items: [item],
+              },
+              people,
+              aliases,
+              editInPlace: false,
+            });
+            return;
+          }
+
+          // OCR found amount/date/note, missing person (and maybe direction) -> interactive follow-up!
+          const existingOcr = await findActiveDraftByType(
+            env.DB,
+            ownerId,
+            "ocr_pending",
+            now,
+          );
+          if (existingOcr) {
+            await deleteDraft(env.DB, ownerId, existingOcr.id);
+          }
+
+          const ocrPayload: Extract<DraftPayload, { type: "ocr_pending" }> = {
+            type: "ocr_pending",
+            photo_file_id: fileId,
+            source_update_id: ctx.update.update_id,
+            amount: Math.round(ocr.amount!),
+            date: entryDate,
+            note: ocr.note ?? "",
+            kind: ocr.kind ?? null,
+            people: [],
+            is_bank_notification: Boolean(ocr.is_bank_notification),
+            summary: ocr.summary ?? "",
+            awaiting_field: ocr.kind ? "person" : null,
+          };
+          const ocrDraftId = await createDraft(
+            env.DB,
+            ownerId,
+            ocrPayload,
+            OCR_DRAFT_TTL_SECONDS,
+            now,
+          );
+          const recent = !caption ? await getRecentEntries(env.DB, ownerId, 4) : [];
+          const rendered = renderOcrPendingView({
+            draftId: ocrDraftId,
+            draft: ocrPayload,
+            people,
+            hasRecentEntries: recent.length > 0,
+          });
+          await ctx.reply(rendered.text, {
+            parse_mode: "HTML",
+            reply_markup: rendered.reply_markup,
+          });
+          return;
+        }
+      }
+    }
+
+    // 4. Fallback if photo wasn't a readable receipt or OCR failed
     if (!caption) {
       const photoDraftId = await createDraft(
         env.DB,
@@ -742,13 +1120,14 @@ export async function createCoreBot(
   });
 
   bot.on("message:text", async (ctx) => {
-    const ownerId = getOwner(ctx).telegram_user_id;
+    const user = getOwner(ctx);
+    const ownerId = user.telegram_user_id;
     const text = ctx.message.text.trim();
     if (!text) return;
 
     if (text.startsWith("/")) {
       await ctx.reply(
-        "Lệnh chưa được hỗ trợ. Dùng /start, /no, /lichsu, /chot, /xuat hoặc nhắn tự nhiên để ghi giao dịch.",
+        "Lệnh chưa được hỗ trợ. Dùng /start, /no, /lichsu, /chot, /xuat, /giahan hoặc nhắn tự nhiên để ghi giao dịch.",
       );
       return;
     }
@@ -784,6 +1163,153 @@ export async function createCoreBot(
         activeEdit.payload,
         text,
       );
+      return;
+    }
+
+    // Handle active Bill OCR interactive follow-up!
+    const activeOcr = await findActiveDraftByType(
+      env.DB,
+      ownerId,
+      "ocr_pending",
+      now,
+    );
+    if (activeOcr) {
+      const lower = text.toLowerCase();
+      if (lower === "huỷ" || lower === "huy") {
+        await deleteDraft(env.DB, ownerId, activeOcr.id);
+        await ctx.reply("Đã huỷ xử lý ảnh bill này.");
+        return;
+      }
+
+      const ocrDraft = activeOcr.payload;
+      if (ocrDraft.awaiting_field === "note") {
+        const nextNote = text === "-" ? "" : text;
+        const updatedDraft = {
+          ...ocrDraft,
+          note: nextNote,
+          awaiting_field: null as null,
+        };
+        if (updatedDraft.kind && updatedDraft.people.length > 0 && updatedDraft.amount) {
+          await commitOcrPendingDraft({
+            ctx,
+            ownerId,
+            draftId: activeOcr.id,
+            draft: updatedDraft,
+            editInPlace: false,
+          });
+          return;
+        }
+        await updateDraft(env.DB, ownerId, activeOcr.id, updatedDraft);
+        const people = await listPeople(env.DB, ownerId);
+        const rendered = renderOcrPendingView({
+          draftId: activeOcr.id,
+          draft: updatedDraft,
+          people,
+          hasRecentEntries: false,
+        });
+        await ctx.reply(rendered.text, {
+          parse_mode: "HTML",
+          reply_markup: rendered.reply_markup,
+        });
+        return;
+      }
+
+      if (ocrDraft.awaiting_field === "amount") {
+        const parsedAmt = parseAmountInput(text);
+        if (!parsedAmt) {
+          await ctx.reply(
+            "⚠️ Số tiền không hợp lệ. Nhập lại ví dụ <code>185k</code>, <code>250000</code> (hoặc nhắn <code>huỷ</code>).",
+            { parse_mode: "HTML" },
+          );
+          return;
+        }
+        const updatedDraft = {
+          ...ocrDraft,
+          amount: parsedAmt,
+          awaiting_field: null as null,
+        };
+        await updateDraft(env.DB, ownerId, activeOcr.id, updatedDraft);
+        const people = await listPeople(env.DB, ownerId);
+        const rendered = renderOcrPendingView({
+          draftId: activeOcr.id,
+          draft: updatedDraft,
+          people,
+          hasRecentEntries: false,
+        });
+        await ctx.reply(rendered.text, {
+          parse_mode: "HTML",
+          reply_markup: rendered.reply_markup,
+        });
+        return;
+      }
+
+      // If awaiting person AND user typed a simple person name (no digits, no split words)
+      const looksSimpleName =
+        ocrDraft.awaiting_field === "person" &&
+        Boolean(ocrDraft.kind) &&
+        Boolean(ocrDraft.amount) &&
+        !/\d/.test(text) &&
+        !/\b(chia|đều|đôi|share|chi hộ|trả hộ|nợ|trả|vay)\b/i.test(text) &&
+        text.length <= 45;
+
+      if (looksSimpleName) {
+        const names = text
+          .split(/[,&]|(?:\svà\s)/i)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (names.length === 1) {
+          const updatedDraft = {
+            ...ocrDraft,
+            people: names,
+            awaiting_field: ocrDraft.note ? (null as null) : ("note" as const),
+          };
+          if (updatedDraft.note) {
+            await commitOcrPendingDraft({
+              ctx,
+              ownerId,
+              draftId: activeOcr.id,
+              draft: updatedDraft,
+              editInPlace: false,
+            });
+            return;
+          }
+          await updateDraft(env.DB, ownerId, activeOcr.id, updatedDraft);
+          const people = await listPeople(env.DB, ownerId);
+          const rendered = renderOcrPendingView({
+            draftId: activeOcr.id,
+            draft: updatedDraft,
+            people,
+            hasRecentEntries: false,
+          });
+          await ctx.reply(rendered.text, {
+            parse_mode: "HTML",
+            reply_markup: rendered.reply_markup,
+          });
+          return;
+        }
+      }
+
+      // Otherwise combine OCR bill facts (amount + date + note + photo) with the user's natural text!
+      await deleteDraft(env.DB, ownerId, activeOcr.id);
+      const kindPrefix =
+        ocrDraft.kind === "lend"
+          ? "chi hộ"
+          : ocrDraft.kind === "borrow"
+            ? "mình nợ"
+            : ocrDraft.kind === "payment_in"
+              ? "trả mình"
+              : ocrDraft.kind === "payment_out"
+                ? "mình trả"
+                : "";
+      const billHint = [
+        ocrDraft.amount ? `${ocrDraft.amount}đ` : "",
+        `ngày ${ocrDraft.date}`,
+        ocrDraft.note ? `nội dung: ${ocrDraft.note}` : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
+      const combined = `${kindPrefix ? `${kindPrefix} ` : ""}${text} (theo bill: ${billHint})`;
+      await processTextMessage(ctx, combined, ocrDraft.photo_file_id, false);
       return;
     }
 
@@ -884,19 +1410,78 @@ export async function createCoreBot(
     const action = parts[0];
     const now = nowFn();
 
-    // 0. Admin user approval / block: adm:ok:<userId> | adm:no:<userId>
+    // 0. Admin user approval / block / subscription extend:
+    //    adm:ok:<userId> | adm:no:<userId> | adm:ext:<userId>:<days> | adm:rej:<userId>
     if (action === "adm" && parts[1] && parts[2]) {
       if (user.role !== "admin") {
         await ctx.answerCallbackQuery({ text: "Không có quyền." });
         return;
       }
+      const subAction = parts[1];
       const targetUserId = Number(parts[2]);
-      const nextStatus = parts[1] === "ok" ? "active" : "blocked";
+      const today = todayInVietnam(now);
+
+      if (subAction === "ext") {
+        const days = Math.max(1, Math.min(365, Number(parts[3] ?? 30) || 30));
+        const updated = await extendUserSubscription(
+          env.DB,
+          targetUserId,
+          days,
+          now.toISOString(),
+          today,
+        );
+        if (!updated) {
+          await ctx.answerCallbackQuery({ text: "Không tìm thấy người dùng." });
+          return;
+        }
+        const expText = updated.expires_at
+          ? formatDateShort(updated.expires_at)
+          : "—";
+        await ctx.editMessageText(
+          `✅ Đã cộng <b>+${days} ngày</b> cho <b>${escapeHtml(updated.display_name)}</b> (<code>${updated.telegram_user_id}</code>).\n📅 Hạn mới: <b>${expText}</b>`,
+          { parse_mode: "HTML" },
+        );
+        await ctx.answerCallbackQuery({ text: `Đã cộng +${days} ngày!` });
+        try {
+          await notifyMemberSubscriptionExtended({
+            env,
+            member: updated,
+            daysAdded: days,
+            fetchImpl: options.fetchImpl,
+          });
+        } catch (err) {
+          console.error("Failed to notify member of extension:", err);
+        }
+        return;
+      }
+
+      if (subAction === "rej") {
+        const target = await getUserById(env.DB, targetUserId);
+        await ctx.editMessageText(
+          `❌ Đã đánh dấu <b>chưa nhận được</b> chuyển khoản từ <b>${escapeHtml(target?.display_name ?? String(targetUserId))}</b>.`,
+          { parse_mode: "HTML" },
+        );
+        await ctx.answerCallbackQuery({ text: "Đã báo lại thành viên." });
+        if (target) {
+          try {
+            await bot.api.sendMessage(
+              target.telegram_user_id,
+              "⚠️ Quản trị viên chưa thấy khoản chuyển khoản của bạn. Vui lòng kiểm tra lại số tài khoản / nội dung chuyển khoản hoặc nhắn trực tiếp quản trị viên nhé.",
+            );
+          } catch {
+            // Non-fatal
+          }
+        }
+        return;
+      }
+
+      const nextStatus = subAction === "ok" ? "active" : "blocked";
       const updated = await setUserStatus(
         env.DB,
         targetUserId,
         nextStatus,
         now.toISOString(),
+        today,
       );
       if (!updated) {
         await ctx.answerCallbackQuery({ text: "Không tìm thấy người dùng." });
@@ -904,8 +1489,11 @@ export async function createCoreBot(
       }
 
       if (nextStatus === "active") {
+        const expText = updated.expires_at
+          ? ` (dùng thử miễn phí đến ${formatDateShort(updated.expires_at)})`
+          : "";
         await ctx.editMessageText(
-          `✅ Đã duyệt <b>${escapeHtml(updated.display_name)}</b> (<code>${updated.telegram_user_id}</code>) sử dụng Sổ Chi Hộ.`,
+          `✅ Đã duyệt <b>${escapeHtml(updated.display_name)}</b> (<code>${updated.telegram_user_id}</code>)${expText}.`,
           { parse_mode: "HTML" },
         );
         await ctx.answerCallbackQuery({ text: "Đã duyệt thành viên!" });
@@ -916,13 +1504,18 @@ export async function createCoreBot(
             ? new InlineKeyboard().webApp("📱 Mở Sổ Mini App", miniAppUrl)
             : undefined;
         try {
+          const trialLine = updated.expires_at
+            ? `🎁 Bạn được tặng <b>30 ngày dùng thử miễn phí</b> (đến hết ngày <b>${formatDateShort(updated.expires_at)}</b>).`
+            : "";
           await bot.api.sendMessage(
             updated.telegram_user_id,
             [
               "🎉 <b>Tài khoản của bạn đã được duyệt!</b>",
+              ...(trialLine ? [trialLine] : []),
               "",
               "Bạn đã có sổ chi hộ &amp; công nợ hoàn toàn riêng biệt.",
               "• Nhắn tin tự nhiên để ghi sổ (VD: <code>chi hộ Minh 150k tiền cơm</code>)",
+              "• Hoặc gửi ảnh hoá đơn để bot tự đọc số tiền &amp; ngày tháng",
               "• Mở <b>Mini App -> tab Cài đặt</b> để điền STK ngân hàng &amp; ảnh QR của bạn.",
             ].join("\n"),
             { parse_mode: "HTML", reply_markup: welcomeKb },
@@ -938,6 +1531,182 @@ export async function createCoreBot(
         await ctx.answerCallbackQuery({ text: "Đã khoá tài khoản." });
       }
       return;
+    }
+
+    // 0b. Member reports they transferred renewal fee: ren:paid
+    if (action === "ren" && parts[1] === "paid") {
+      const today = todayInVietnam(now);
+      await notifyAdminOfRenewalTransfer({
+        env,
+        member: user,
+        todayVn: today,
+        fetchImpl: options.fetchImpl,
+      });
+      await ctx.answerCallbackQuery({
+        text: "Đã báo quản trị viên! Tài khoản sẽ được cộng ngày ngay khi xác nhận.",
+        show_alert: true,
+      });
+      return;
+    }
+
+    // 0c. Interactive Bill OCR completion callbacks:
+    //     oc:k:<draftId>:<kind> | oc:p:<draftId>:<personId> | oc:en:<draftId>
+    //     oc:ea:<draftId> | oc:sv:<draftId> | oc:at:<draftId> | oc:x:<draftId>
+    if (action === "oc" && parts[1] && parts[2]) {
+      const sub = parts[1];
+      const draftId = parts[2];
+      const draft = await getDraft(env.DB, ownerId, draftId, now);
+      if (!draft || draft.type !== "ocr_pending") {
+        await ctx.answerCallbackQuery({
+          text: "Ảnh bill tạm đã hết hạn, vui lòng gửi lại ảnh.",
+        });
+        return;
+      }
+
+      if (sub === "x") {
+        await deleteDraft(env.DB, ownerId, draftId);
+        await ctx.editMessageText("Đã bỏ qua ảnh bill này.");
+        await ctx.answerCallbackQuery({ text: "Đã bỏ qua." });
+        return;
+      }
+
+      if (sub === "at") {
+        await deleteDraft(env.DB, ownerId, draftId);
+        const photoDraftId = await createDraft(
+          env.DB,
+          ownerId,
+          {
+            type: "photo",
+            photo_file_id: draft.photo_file_id,
+            source_update_id: draft.source_update_id,
+          },
+          PHOTO_DRAFT_TTL_SECONDS,
+          now,
+        );
+        const recent = await getRecentEntries(env.DB, ownerId, 6);
+        const quickTargets = [
+          ...recent.filter((e) => !e.photo_file_id),
+          ...recent.filter((e) => Boolean(e.photo_file_id)),
+        ].slice(0, 4);
+        const kb = new InlineKeyboard();
+        for (const e of quickTargets) {
+          const noteShort = e.note ? ` (${e.note.slice(0, 14)})` : "";
+          kb.text(
+            `📎 ${e.person_name.slice(0, 12)} • ${formatVnd(e.amount)}${noteShort}`,
+            `ap:${photoDraftId}:${e.id}`,
+          ).row();
+        }
+        await ctx.editMessageText(
+          "📎 <b>Chọn 1 khoản đã ghi bên dưới để gắn ảnh bill vào:</b>",
+          { parse_mode: "HTML", reply_markup: kb },
+        );
+        await ctx.answerCallbackQuery();
+        return;
+      }
+
+      if (sub === "k" && parts[3]) {
+        const kind = parts[3] as EntryKind;
+        const nextDraft = {
+          ...draft,
+          kind,
+          awaiting_field:
+            draft.people.length === 0
+              ? ("person" as const)
+              : !draft.note
+                ? ("note" as const)
+                : (null as null),
+        };
+        await updateDraft(env.DB, ownerId, draftId, nextDraft);
+        const people = await listPeople(env.DB, ownerId);
+        const rendered = renderOcrPendingView({
+          draftId,
+          draft: nextDraft,
+          people,
+          hasRecentEntries: false,
+        });
+        await ctx.editMessageText(rendered.text, {
+          parse_mode: "HTML",
+          reply_markup: rendered.reply_markup,
+        });
+        await ctx.answerCallbackQuery();
+        return;
+      }
+
+      if (sub === "p" && parts[3]) {
+        const personId = Number(parts[3]);
+        const person = await getPersonById(env.DB, ownerId, personId);
+        if (!person) {
+          await ctx.answerCallbackQuery({ text: "Không tìm thấy người này." });
+          return;
+        }
+        const nextDraft = {
+          ...draft,
+          people: [person.name],
+          awaiting_field: draft.note ? (null as null) : ("note" as const),
+        };
+        await ctx.answerCallbackQuery();
+        if (nextDraft.note && nextDraft.kind && nextDraft.amount) {
+          await commitOcrPendingDraft({
+            ctx,
+            ownerId,
+            draftId,
+            draft: nextDraft,
+            editInPlace: true,
+          });
+          return;
+        }
+        await updateDraft(env.DB, ownerId, draftId, nextDraft);
+        const people = await listPeople(env.DB, ownerId);
+        const rendered = renderOcrPendingView({
+          draftId,
+          draft: nextDraft,
+          people,
+          hasRecentEntries: false,
+        });
+        await ctx.editMessageText(rendered.text, {
+          parse_mode: "HTML",
+          reply_markup: rendered.reply_markup,
+        });
+        return;
+      }
+
+      if (sub === "en") {
+        await updateDraft(env.DB, ownerId, draftId, {
+          ...draft,
+          awaiting_field: "note",
+        });
+        await ctx.answerCallbackQuery();
+        await ctx.reply(
+          "📝 Nhắn <b>nội dung</b> mới cho khoản bill này (nhắn <code>-</code> để bỏ trống, hoặc <code>huỷ</code> để thoát):",
+          { parse_mode: "HTML" },
+        );
+        return;
+      }
+
+      if (sub === "ea") {
+        await updateDraft(env.DB, ownerId, draftId, {
+          ...draft,
+          awaiting_field: "amount",
+        });
+        await ctx.answerCallbackQuery();
+        await ctx.reply(
+          "💰 Nhắn <b>số tiền</b> đúng cho bill này (VD: <code>185k</code>, <code>250000</code>, hoặc <code>huỷ</code>):",
+          { parse_mode: "HTML" },
+        );
+        return;
+      }
+
+      if (sub === "sv") {
+        await ctx.answerCallbackQuery();
+        await commitOcrPendingDraft({
+          ctx,
+          ownerId,
+          draftId,
+          draft,
+          editInPlace: true,
+        });
+        return;
+      }
     }
 
     // 1. Undo card batch: u:<cardDraftId>

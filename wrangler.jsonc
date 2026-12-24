@@ -12,7 +12,9 @@
   },
   "vars": {
     "OPENROUTER_MODEL": "google/gemini-2.5-flash-lite",
-    "AI_TIMEOUT_MS": "8000",
+    "OPENROUTER_VISION_MODEL": "google/gemini-2.5-flash-lite",
+    "OPENROUTER_FALLBACK_MODEL": "qwen/qwen3-vl-30b-a3b-instruct",
+    "AI_TIMEOUT_MS": "12000",
     "WORKER_URL": "https://accountant-tele.mkt-kos.workers.dev"
   },
   "d1_databases": [
@@ -27,8 +29,8 @@
     "directory": "./public",
     "binding": "ASSETS"
   },
-  // Weekly CSV backup sent to Telegram every Monday at 08:00 Asia/Ho_Chi_Minh (01:00 UTC).
+  // Daily at 08:00 Asia/Ho_Chi_Minh (01:00 UTC): renewal reminders every day + weekly CSV backup on Mondays.
   "triggers": {
-    "crons": ["0 1 * * 1"]
+    "crons": ["0 1 * * *"]
   }
 }

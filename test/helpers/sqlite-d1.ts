@@ -26,10 +26,15 @@ export function createSqliteD1(): { db: D1Database; sqlite: DatabaseSync } {
     resolve(process.cwd(), "migrations/0004_multi_tenant.sql"),
     "utf8",
   );
+  const m5 = readFileSync(
+    resolve(process.cwd(), "migrations/0005_phase6_subscription.sql"),
+    "utf8",
+  );
   sqlite.exec(m1);
   sqlite.exec(m2);
   sqlite.exec(m3);
   sqlite.exec(m4);
+  sqlite.exec(m5);
 
   interface InternalStmt {
     query: string;

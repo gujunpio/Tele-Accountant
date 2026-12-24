@@ -162,6 +162,33 @@ export function buildTransferMemo(
 }
 
 /**
+ * Natural transfer memo for monthly member renewal (deliberately avoids words like "gia han"/"phi").
+ * Format: "<MemberNameAscii> chuyen khoan <OwnerFirstName> <DDMM>"
+ * Example: "Nguyen Van A chuyen khoan Hieu 2412"
+ */
+export function buildRenewalTransferMemo(
+  memberDisplayName: string,
+  adminBank: BankConfig | null,
+  todayVn: string,
+): string {
+  const memberAscii = toTitleCaseAscii(memberDisplayName).slice(0, 18) || "Ban";
+  const customOwner = adminBank?.transferOwnerName
+    ? toTitleCaseAscii(adminBank.transferOwnerName)
+    : "";
+  const holderWords = adminBank?.accountName
+    ? toTitleCaseAscii(adminBank.accountName).split(" ").filter(Boolean)
+    : [];
+  const ownerFirstName =
+    customOwner || holderWords[holderWords.length - 1] || "Hieu";
+  const m = todayVn.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const ddmm = m ? `${m[3]}${m[2]}` : "";
+  const parts = [memberAscii, "chuyen khoan", ownerFirstName, ddmm].filter(
+    Boolean,
+  );
+  return parts.join(" ").slice(0, 50);
+}
+
+/**
  * Build VietQR quick-link image URL (compact2 layout, ideal for web/Mini App).
  */
 export function buildVietQrUrl(params: {
