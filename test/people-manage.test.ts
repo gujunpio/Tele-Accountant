@@ -37,10 +37,10 @@ async function makeAuthHeaders(): Promise<Record<string, string>> {
 describe("People management (delete unused, rename, merge)", () => {
   it("deletes an unused misidentified person even if they had soft-deleted entries, and blocks deleting people with active entries", async () => {
     const { db } = createSqliteD1();
-    const { person: wrongName } = await getOrCreatePerson(db, "Cơm Trưa");
-    const { person: minh } = await getOrCreatePerson(db, "Minh");
+    const { person: wrongName } = await getOrCreatePerson(db, OWNER_ID, "Cơm Trưa");
+    const { person: minh } = await getOrCreatePerson(db, OWNER_ID, "Minh");
 
-    const { entries } = await insertEntries(db, [
+    const { entries } = await insertEntries(db, OWNER_ID, [
       {
         person_id: wrongName.id,
         person_name: wrongName.name,
@@ -81,7 +81,7 @@ describe("People management (delete unused, rename, merge)", () => {
     expect(blocked.status).toBe(409);
 
     // Soft-delete the erroneous entry -> now active_count is 0 -> delete succeeds cleanly!
-    await softDeleteEntries(db, [entries[0]!.id]);
+    await softDeleteEntries(db, OWNER_ID, [entries[0]!.id]);
     const deleted = await app.request(
       `/api/app/people/${wrongName.id}`,
       { method: "DELETE", headers },
@@ -89,17 +89,17 @@ describe("People management (delete unused, rename, merge)", () => {
     );
     expect(deleted.status).toBe(200);
 
-    const remaining = await listPeople(db);
+    const remaining = await listPeople(db, OWNER_ID);
     expect(remaining.map((p) => p.name)).toEqual(["Minh"]);
   });
 
   it("renames a person and merges a duplicate/typo person into the right person", async () => {
     const { db } = createSqliteD1();
-    const { person: minhTypo } = await getOrCreatePerson(db, "Minhh");
-    const { person: minhReal } = await getOrCreatePerson(db, "Minh");
-    const { person: huyTypo } = await getOrCreatePerson(db, "Huyy");
+    const { person: minhTypo } = await getOrCreatePerson(db, OWNER_ID, "Minhh");
+    const { person: minhReal } = await getOrCreatePerson(db, OWNER_ID, "Minh");
+    const { person: huyTypo } = await getOrCreatePerson(db, OWNER_ID, "Huyy");
 
-    await insertEntries(db, [
+    await insertEntries(db, OWNER_ID, [
       {
         person_id: minhTypo.id,
         person_name: minhTypo.name,
@@ -174,11 +174,11 @@ describe("People management (delete unused, rename, merge)", () => {
     expect(mergeRes.status).toBe(200);
 
     // Minh now has combined 100,000đ open balance, "Minhh" is gone, no typo alias stored
-    const balances = await getOpenBalances(db);
+    const balances = await getOpenBalances(db, OWNER_ID);
     expect(balances).toHaveLength(1);
     expect(balances[0]?.person_name).toBe("Minh");
     expect(balances[0]?.net).toBe(100000);
-    expect((await listPeople(db)).map((p) => p.name)).toEqual(["Huy", "Minh"]);
-    expect(await listAliases(db)).toHaveLength(0);
+    expect((await listPeople(db, OWNER_ID)).map((p) => p.name)).toEqual(["Huy", "Minh"]);
+    expect(await listAliases(db, OWNER_ID)).toHaveLength(0);
   });
 });

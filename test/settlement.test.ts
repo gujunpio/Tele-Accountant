@@ -49,9 +49,9 @@ const BANK = {
 describe("Phase 2 settlement snapshots and integrity", () => {
   it("entry added AFTER issuing an invoice stays OPEN after payment", async () => {
     const { db } = createSqliteD1();
-    const { person: nam } = await getOrCreatePerson(db, "Nam");
+    const { person: nam } = await getOrCreatePerson(db, 1001, "Nam");
 
-    const { entries: initialEntries } = await insertEntries(db, [
+    const { entries: initialEntries } = await insertEntries(db, 1001, [
       {
         person_id: nam.id,
         person_name: nam.name,
@@ -75,13 +75,13 @@ describe("Phase 2 settlement snapshots and integrity", () => {
     ]);
 
     // Issue invoice -> snapshots the 2 entries (net = 75,000)
-    const issued = await issueSettlement(db, nam.id, null);
+    const issued = await issueSettlement(db, 1001, nam.id, null);
     expect(issued).not.toBeNull();
     expect(issued!.settlement.net).toBe(75000);
     expect(issued!.entries).toHaveLength(2);
 
     // Add a NEW entry AFTER issuing the invoice
-    const { entries: newerEntries } = await insertEntries(db, [
+    const { entries: newerEntries } = await insertEntries(db, 1001, [
       {
         person_id: nam.id,
         person_name: nam.name,
@@ -95,12 +95,13 @@ describe("Phase 2 settlement snapshots and integrity", () => {
     ]);
 
     // Mark the issued invoice paid
-    const paidRes = await markSettlementPaid(db, issued!.settlement.id);
+    const paidRes = await markSettlementPaid(db, 1001, issued!.settlement.id);
     expect(paidRes.status).toBe("paid");
 
     // Snapshotted entries are now closed with settlement_id
     const closedRows = await getEntriesByIds(
       db,
+      1001,
       initialEntries.map((e) => e.id),
     );
     expect(closedRows.every((e) => e.settlement_id === issued!.settlement.id)).toBe(
@@ -108,19 +109,19 @@ describe("Phase 2 settlement snapshots and integrity", () => {
     );
 
     // Newer entry MUST remain open!
-    const newerRow = (await getEntriesByIds(db, [newerEntries[0]!.id]))[0];
+    const newerRow = (await getEntriesByIds(db, 1001, [newerEntries[0]!.id]))[0];
     expect(newerRow?.settlement_id).toBeNull();
 
     // Open balance reflects ONLY the newer 50,000đ entry
-    const balances = await getOpenBalances(db);
+    const balances = await getOpenBalances(db, 1001);
     expect(balances).toHaveLength(1);
     expect(balances[0]?.net).toBe(50000);
   });
 
   it("auto-voids invoice if a snapshotted entry is modified or deleted before payment", async () => {
     const { db } = createSqliteD1();
-    const { person: minh } = await getOrCreatePerson(db, "Minh");
-    const { entries } = await insertEntries(db, [
+    const { person: minh } = await getOrCreatePerson(db, 1001, "Minh");
+    const { entries } = await insertEntries(db, 1001, [
       {
         person_id: minh.id,
         person_name: minh.name,
@@ -133,29 +134,29 @@ describe("Phase 2 settlement snapshots and integrity", () => {
       },
     ]);
 
-    const issued = await issueSettlement(db, minh.id, null);
+    const issued = await issueSettlement(db, 1001, minh.id, null);
     // Edit amount after issuing
-    await updateEntry(db, entries[0]!.id, { amount: 180000 });
+    await updateEntry(db, 1001, entries[0]!.id, { amount: 180000 });
 
-    const res = await markSettlementPaid(db, issued!.settlement.id);
+    const res = await markSettlementPaid(db, 1001, issued!.settlement.id);
     expect(res.status).toBe("voided_stale");
 
-    const updatedSettlement = await getSettlementDetail(db, issued!.settlement.id);
+    const updatedSettlement = await getSettlementDetail(db, 1001, issued!.settlement.id);
     expect(updatedSettlement?.settlement.status).toBe("void");
     // Entry remains open
-    expect((await getOpenBalances(db))[0]?.net).toBe(180000);
+    expect((await getOpenBalances(db, 1001))[0]?.net).toBe(180000);
 
     // Also test deletion case
-    const issued2 = await issueSettlement(db, minh.id, null);
-    await softDeleteEntries(db, [entries[0]!.id]);
-    const res2 = await markSettlementPaid(db, issued2!.settlement.id);
+    const issued2 = await issueSettlement(db, 1001, minh.id, null);
+    await softDeleteEntries(db, 1001, [entries[0]!.id]);
+    const res2 = await markSettlementPaid(db, 1001, issued2!.settlement.id);
     expect(res2.status).toBe("voided_stale");
   });
 
   it("auto-voids a second overlapping invoice if its entries were settled elsewhere", async () => {
     const { db } = createSqliteD1();
-    const { person: lan } = await getOrCreatePerson(db, "Lan");
-    await insertEntries(db, [
+    const { person: lan } = await getOrCreatePerson(db, 1001, "Lan");
+    await insertEntries(db, 1001, [
       {
         person_id: lan.id,
         person_name: lan.name,
@@ -168,19 +169,19 @@ describe("Phase 2 settlement snapshots and integrity", () => {
       },
     ]);
 
-    const inv1 = await issueSettlement(db, lan.id, null);
-    const inv2 = await issueSettlement(db, lan.id, "2026-12");
+    const inv1 = await issueSettlement(db, 1001, lan.id, null);
+    const inv2 = await issueSettlement(db, 1001, lan.id, "2026-12");
 
-    expect((await markSettlementPaid(db, inv1!.settlement.id)).status).toBe("paid");
-    expect((await markSettlementPaid(db, inv2!.settlement.id)).status).toBe(
+    expect((await markSettlementPaid(db, 1001, inv1!.settlement.id)).status).toBe("paid");
+    expect((await markSettlementPaid(db, 1001, inv2!.settlement.id)).status).toBe(
       "voided_stale",
     );
   });
 
   it("voids an issued settlement cleanly while keeping entries open", async () => {
     const { db } = createSqliteD1();
-    const { person: huy } = await getOrCreatePerson(db, "Huy");
-    await insertEntries(db, [
+    const { person: huy } = await getOrCreatePerson(db, 1001, "Huy");
+    await insertEntries(db, 1001, [
       {
         person_id: huy.id,
         person_name: huy.name,
@@ -193,21 +194,21 @@ describe("Phase 2 settlement snapshots and integrity", () => {
       },
     ]);
 
-    const inv = await issueSettlement(db, huy.id, null);
-    const voided = await voidSettlement(db, inv!.settlement.id);
+    const inv = await issueSettlement(db, 1001, huy.id, null);
+    const voided = await voidSettlement(db, 1001, inv!.settlement.id);
     expect(voided.ok).toBe(true);
     expect(voided.detail?.settlement.status).toBe("void");
-    expect((await getOpenBalances(db))[0]?.net).toBe(-80000);
+    expect((await getOpenBalances(db, 1001))[0]?.net).toBe(-80000);
   });
 });
 
 describe("Phase 2 VietQR URL & invoice rendering", () => {
   it("generates valid VietQR URL for net > 0 and omits QR for net <= 0", async () => {
     const { db } = createSqliteD1();
-    const { person: nam } = await getOrCreatePerson(db, "Nam");
-    const { person: huy } = await getOrCreatePerson(db, "Huy");
+    const { person: nam } = await getOrCreatePerson(db, 1001, "Nam");
+    const { person: huy } = await getOrCreatePerson(db, 1001, "Huy");
 
-    await insertEntries(db, [
+    await insertEntries(db, 1001, [
       {
         person_id: nam.id,
         person_name: nam.name,
@@ -230,7 +231,7 @@ describe("Phase 2 VietQR URL & invoice rendering", () => {
       },
     ]);
 
-    const namInv = await issueSettlement(db, nam.id, null);
+    const namInv = await issueSettlement(db, 1001, nam.id, null);
     const renderedNam = renderInvoice(namInv!, BANK);
     expect(renderedNam.qrUrl).toContain(
       "https://img.vietqr.io/image/VCB-0123456789-compact2.png?",
@@ -251,7 +252,7 @@ describe("Phase 2 VietQR URL & invoice rendering", () => {
     );
 
     // net < 0 MUST NOT include user's QR
-    const huyInv = await issueSettlement(db, huy.id, null);
+    const huyInv = await issueSettlement(db, 1001, huy.id, null);
     const renderedHuy = renderInvoice(huyInv!, BANK);
     expect(renderedHuy.qrUrl).toBeNull();
     expect(renderedHuy.fullTextHtml).toContain("Bạn cần trả");
@@ -260,7 +261,7 @@ describe("Phase 2 VietQR URL & invoice rendering", () => {
 
   it("splits invoice into text + QR photo when caption exceeds 1024 chars", async () => {
     const { db } = createSqliteD1();
-    const { person: minh } = await getOrCreatePerson(db, "Minh");
+    const { person: minh } = await getOrCreatePerson(db, 1001, "Minh");
     const manyEntries = Array.from({ length: 30 }, (_, i) => ({
       person_id: minh.id,
       person_name: minh.name,
@@ -271,9 +272,9 @@ describe("Phase 2 VietQR URL & invoice rendering", () => {
       photo_file_id: null,
       source_update_id: 100 + i,
     }));
-    await insertEntries(db, manyEntries);
+    await insertEntries(db, 1001, manyEntries);
 
-    const inv = await issueSettlement(db, minh.id, null);
+    const inv = await issueSettlement(db, 1001, minh.id, null);
     const rendered = renderInvoice(inv!, BANK);
     expect(rendered.qrUrl).not.toBeNull();
     expect(rendered.splitRequired).toBe(true);
@@ -282,8 +283,8 @@ describe("Phase 2 VietQR URL & invoice rendering", () => {
 
   it("runs /chot -> person -> period -> VietQR photo -> Mark Paid via Telegram bot", async () => {
     const { db } = createSqliteD1();
-    const { person: nam } = await getOrCreatePerson(db, "Nam");
-    await insertEntries(db, [
+    const { person: nam } = await getOrCreatePerson(db, 1001, "Nam");
+    await insertEntries(db, 1001, [
       {
         person_id: nam.id,
         person_name: nam.name,
@@ -407,13 +408,13 @@ describe("Phase 2 VietQR URL & invoice rendering", () => {
     const editCaption = calls.find((c) => c.method === "editMessageCaption");
     expect(editCaption).toBeDefined();
     expect(String(editCaption?.payload.caption)).toContain("ĐÃ THANH TOÁN");
-    expect(await getOpenBalances(db)).toHaveLength(0);
+    expect(await getOpenBalances(db, 1001)).toHaveLength(0);
   });
 
   it("serves public /qr viewer, /qr/image, /qr/download and includes static QR link on net > 0 invoices", async () => {
     const { db } = createSqliteD1();
-    const { person: nam } = await getOrCreatePerson(db, "Nam");
-    await insertEntries(db, [
+    const { person: nam } = await getOrCreatePerson(db, 1001, "Nam");
+    await insertEntries(db, 1001, [
       {
         person_id: nam.id,
         person_name: nam.name,
@@ -426,7 +427,7 @@ describe("Phase 2 VietQR URL & invoice rendering", () => {
       },
     ]);
 
-    const inv = await issueSettlement(db, nam.id, null);
+    const inv = await issueSettlement(db, 1001, nam.id, null);
     const rendered = renderInvoice(
       inv!,
       BANK,

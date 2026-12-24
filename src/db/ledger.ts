@@ -15,15 +15,22 @@ export interface PersonWithCounts extends Person {
   open_count: number;
 }
 
-export async function listPeople(db: D1Database): Promise<Person[]> {
+export async function listPeople(
+  db: D1Database,
+  ownerUserId: number,
+): Promise<Person[]> {
   const res = await db
-    .prepare("SELECT id, name, name_norm FROM people ORDER BY name ASC")
+    .prepare(
+      "SELECT id, name, name_norm FROM people WHERE owner_user_id = ? ORDER BY name ASC",
+    )
+    .bind(ownerUserId)
     .all<Person>();
   return res.results ?? [];
 }
 
 export async function listPeopleWithCounts(
   db: D1Database,
+  ownerUserId: number,
 ): Promise<PersonWithCounts[]> {
   const res = await db
     .prepare(
@@ -31,10 +38,12 @@ export async function listPeopleWithCounts(
               COUNT(CASE WHEN e.deleted_at IS NULL THEN 1 END) AS active_count,
               COUNT(CASE WHEN e.deleted_at IS NULL AND e.settlement_id IS NULL THEN 1 END) AS open_count
          FROM people p
-         LEFT JOIN entries e ON e.person_id = p.id
+         LEFT JOIN entries e ON e.person_id = p.id AND e.owner_user_id = p.owner_user_id
+        WHERE p.owner_user_id = ?
         GROUP BY p.id, p.name, p.name_norm
         ORDER BY p.name ASC`,
     )
+    .bind(ownerUserId)
     .all<PersonWithCounts>();
   return (res.results ?? []).map((r) => ({
     ...r,
@@ -45,6 +54,7 @@ export async function listPeopleWithCounts(
 
 export async function renamePerson(
   db: D1Database,
+  ownerUserId: number,
   personId: number,
   newDisplayName: string,
 ): Promise<{ ok: true; person: Person } | { ok: false; error: string }> {
@@ -54,14 +64,16 @@ export async function renamePerson(
     return { ok: false, error: "Tên người không được để trống." };
   }
 
-  const existing = await getPersonById(db, personId);
+  const existing = await getPersonById(db, ownerUserId, personId);
   if (!existing) {
     return { ok: false, error: "Không tìm thấy người này." };
   }
 
   const conflict = await db
-    .prepare("SELECT id, name FROM people WHERE name_norm = ? AND id != ?")
-    .bind(norm, personId)
+    .prepare(
+      "SELECT id, name FROM people WHERE owner_user_id = ? AND name_norm = ? AND id != ?",
+    )
+    .bind(ownerUserId, norm, personId)
     .first<{ id: number; name: string }>();
   if (conflict) {
     return {
@@ -71,8 +83,10 @@ export async function renamePerson(
   }
 
   await db
-    .prepare("UPDATE people SET name = ?, name_norm = ? WHERE id = ?")
-    .bind(cleanName, norm, personId)
+    .prepare(
+      "UPDATE people SET name = ?, name_norm = ? WHERE id = ? AND owner_user_id = ?",
+    )
+    .bind(cleanName, norm, personId, ownerUserId)
     .run();
 
   return {
@@ -83,6 +97,7 @@ export async function renamePerson(
 
 export async function mergePerson(
   db: D1Database,
+  ownerUserId: number,
   sourcePersonId: number,
   targetPersonId: number,
   rememberAlias = false,
@@ -92,8 +107,8 @@ export async function mergePerson(
   }
 
   const [source, target] = await Promise.all([
-    getPersonById(db, sourcePersonId),
-    getPersonById(db, targetPersonId),
+    getPersonById(db, ownerUserId, sourcePersonId),
+    getPersonById(db, ownerUserId, targetPersonId),
   ]);
   if (!source || !target) {
     return { ok: false, error: "Không tìm thấy người nguồn hoặc người đích." };
@@ -101,30 +116,44 @@ export async function mergePerson(
 
   const stmts = [
     db
-      .prepare("UPDATE entries SET person_id = ? WHERE person_id = ?")
-      .bind(target.id, source.id),
-    db
-      .prepare("UPDATE settlements SET person_id = ? WHERE person_id = ?")
-      .bind(target.id, source.id),
+      .prepare(
+        "UPDATE entries SET person_id = ? WHERE person_id = ? AND owner_user_id = ?",
+      )
+      .bind(target.id, source.id, ownerUserId),
     db
       .prepare(
-        "UPDATE OR IGNORE aliases SET person_id = ? WHERE person_id = ?",
+        "UPDATE settlements SET person_id = ? WHERE person_id = ? AND owner_user_id = ?",
       )
-      .bind(target.id, source.id),
-    db.prepare("DELETE FROM aliases WHERE person_id = ?").bind(source.id),
+      .bind(target.id, source.id, ownerUserId),
+    db
+      .prepare(
+        "UPDATE OR IGNORE aliases SET person_id = ? WHERE person_id = ? AND owner_user_id = ?",
+      )
+      .bind(target.id, source.id, ownerUserId),
+    db
+      .prepare("DELETE FROM aliases WHERE person_id = ? AND owner_user_id = ?")
+      .bind(source.id, ownerUserId),
   ];
 
-  if (rememberAlias && source.name_norm && source.name_norm !== target.name_norm) {
+  if (
+    rememberAlias &&
+    source.name_norm &&
+    source.name_norm !== target.name_norm
+  ) {
     stmts.push(
       db
         .prepare(
-          "INSERT OR REPLACE INTO aliases (alias_norm, person_id) VALUES (?, ?)",
+          "INSERT OR REPLACE INTO aliases (owner_user_id, alias_norm, person_id) VALUES (?, ?, ?)",
         )
-        .bind(source.name_norm, target.id),
+        .bind(ownerUserId, source.name_norm, target.id),
     );
   }
 
-  stmts.push(db.prepare("DELETE FROM people WHERE id = ?").bind(source.id));
+  stmts.push(
+    db
+      .prepare("DELETE FROM people WHERE id = ? AND owner_user_id = ?")
+      .bind(source.id, ownerUserId),
+  );
 
   await db.batch(stmts);
   return { ok: true, target };
@@ -132,18 +161,19 @@ export async function mergePerson(
 
 export async function deletePersonIfUnused(
   db: D1Database,
+  ownerUserId: number,
   personId: number,
 ): Promise<{ ok: true } | { ok: false; activeCount: number; error: string }> {
-  const existing = await getPersonById(db, personId);
+  const existing = await getPersonById(db, ownerUserId, personId);
   if (!existing) {
     return { ok: false, activeCount: 0, error: "Không tìm thấy người này." };
   }
 
   const row = await db
     .prepare(
-      "SELECT COUNT(*) AS cnt FROM entries WHERE person_id = ? AND deleted_at IS NULL",
+      "SELECT COUNT(*) AS cnt FROM entries WHERE person_id = ? AND owner_user_id = ? AND deleted_at IS NULL",
     )
-    .bind(personId)
+    .bind(personId, ownerUserId)
     .first<{ cnt: number }>();
   const activeCount = Number(row?.cnt ?? 0);
 
@@ -156,43 +186,59 @@ export async function deletePersonIfUnused(
   }
 
   await db.batch([
-    db.prepare("DELETE FROM aliases WHERE person_id = ?").bind(personId),
+    db
+      .prepare("DELETE FROM aliases WHERE person_id = ? AND owner_user_id = ?")
+      .bind(personId, ownerUserId),
     db
       .prepare(
         `DELETE FROM settlement_entries
-          WHERE settlement_id IN (SELECT id FROM settlements WHERE person_id = ?)
-             OR entry_id IN (SELECT id FROM entries WHERE person_id = ? AND deleted_at IS NOT NULL)`,
+          WHERE settlement_id IN (SELECT id FROM settlements WHERE person_id = ? AND owner_user_id = ?)
+             OR entry_id IN (SELECT id FROM entries WHERE person_id = ? AND owner_user_id = ? AND deleted_at IS NOT NULL)`,
       )
-      .bind(personId, personId),
+      .bind(personId, ownerUserId, personId, ownerUserId),
     db
-      .prepare("DELETE FROM entries WHERE person_id = ? AND deleted_at IS NOT NULL")
-      .bind(personId),
-    db.prepare("DELETE FROM settlements WHERE person_id = ?").bind(personId),
-    db.prepare("DELETE FROM people WHERE id = ?").bind(personId),
+      .prepare(
+        "DELETE FROM entries WHERE person_id = ? AND owner_user_id = ? AND deleted_at IS NOT NULL",
+      )
+      .bind(personId, ownerUserId),
+    db
+      .prepare("DELETE FROM settlements WHERE person_id = ? AND owner_user_id = ?")
+      .bind(personId, ownerUserId),
+    db
+      .prepare("DELETE FROM people WHERE id = ? AND owner_user_id = ?")
+      .bind(personId, ownerUserId),
   ]);
 
   return { ok: true };
 }
 
-export async function listAliases(db: D1Database): Promise<Alias[]> {
+export async function listAliases(
+  db: D1Database,
+  ownerUserId: number,
+): Promise<Alias[]> {
   const res = await db
-    .prepare("SELECT alias_norm, person_id FROM aliases")
+    .prepare("SELECT alias_norm, person_id FROM aliases WHERE owner_user_id = ?")
+    .bind(ownerUserId)
     .all<Alias>();
   return res.results ?? [];
 }
 
 export async function getPersonById(
   db: D1Database,
+  ownerUserId: number,
   id: number,
 ): Promise<Person | null> {
   return await db
-    .prepare("SELECT id, name, name_norm FROM people WHERE id = ?")
-    .bind(id)
+    .prepare(
+      "SELECT id, name, name_norm FROM people WHERE id = ? AND owner_user_id = ?",
+    )
+    .bind(id, ownerUserId)
     .first<Person>();
 }
 
 export async function getOrCreatePerson(
   db: D1Database,
+  ownerUserId: number,
   displayName: string,
 ): Promise<{ person: Person; isNew: boolean }> {
   const cleanName = displayName.trim().replace(/\s+/g, " ");
@@ -202,21 +248,27 @@ export async function getOrCreatePerson(
   }
 
   const existing = await db
-    .prepare("SELECT id, name, name_norm FROM people WHERE name_norm = ?")
-    .bind(norm)
+    .prepare(
+      "SELECT id, name, name_norm FROM people WHERE owner_user_id = ? AND name_norm = ?",
+    )
+    .bind(ownerUserId, norm)
     .first<Person>();
   if (existing) {
     return { person: existing, isNew: false };
   }
 
   await db
-    .prepare("INSERT OR IGNORE INTO people (name, name_norm) VALUES (?, ?)")
-    .bind(cleanName, norm)
+    .prepare(
+      "INSERT OR IGNORE INTO people (owner_user_id, name, name_norm) VALUES (?, ?, ?)",
+    )
+    .bind(ownerUserId, cleanName, norm)
     .run();
 
   const created = await db
-    .prepare("SELECT id, name, name_norm FROM people WHERE name_norm = ?")
-    .bind(norm)
+    .prepare(
+      "SELECT id, name, name_norm FROM people WHERE owner_user_id = ? AND name_norm = ?",
+    )
+    .bind(ownerUserId, norm)
     .first<Person>();
 
   if (!created) {
@@ -227,6 +279,7 @@ export async function getOrCreatePerson(
 
 export async function saveAlias(
   db: D1Database,
+  ownerUserId: number,
   aliasText: string,
   personId: number,
 ): Promise<void> {
@@ -234,14 +287,15 @@ export async function saveAlias(
   if (!norm) return;
   await db
     .prepare(
-      "INSERT OR REPLACE INTO aliases (alias_norm, person_id) VALUES (?, ?)",
+      "INSERT OR REPLACE INTO aliases (owner_user_id, alias_norm, person_id) VALUES (?, ?, ?)",
     )
-    .bind(norm, personId)
+    .bind(ownerUserId, norm, personId)
     .run();
 }
 
 export async function insertEntries(
   db: D1Database,
+  ownerUserId: number,
   inputs: ResolvedEntryInput[],
   nowIso: string = new Date().toISOString(),
 ): Promise<{ entries: EntryRow[]; newPersonIds: number[] }> {
@@ -262,21 +316,26 @@ export async function insertEntries(
     let personName = input.person_name;
 
     if (personId === null) {
-      const { person, isNew } = await getOrCreatePerson(db, input.person_name);
+      const { person, isNew } = await getOrCreatePerson(
+        db,
+        ownerUserId,
+        input.person_name,
+      );
       personId = person.id;
       personName = person.name;
       if (isNew && !newPersonIds.includes(person.id)) {
         newPersonIds.push(person.id);
       }
     } else {
-      const existing = await getPersonById(db, personId);
-      if (existing) {
-        personName = existing.name;
+      const existing = await getPersonById(db, ownerUserId, personId);
+      if (!existing) {
+        throw new Error(`Person ${personId} does not belong to owner.`);
       }
+      personName = existing.name;
     }
 
     if (input.save_alias_from) {
-      await saveAlias(db, input.save_alias_from, personId);
+      await saveAlias(db, ownerUserId, input.save_alias_from, personId);
     }
 
     preparedRows.push({
@@ -299,10 +358,11 @@ export async function insertEntries(
     db
       .prepare(
         `INSERT INTO entries
-          (person_id, kind, amount, note, entry_date, photo_file_id, source_update_id, settlement_id, deleted_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+          (owner_user_id, person_id, kind, amount, note, entry_date, photo_file_id, source_update_id, settlement_id, deleted_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
       )
       .bind(
+        ownerUserId,
         row.person_id,
         row.kind,
         row.amount,
@@ -335,6 +395,7 @@ export async function insertEntries(
 
 export async function getEntriesByIds(
   db: D1Database,
+  ownerUserId: number,
   ids: number[],
 ): Promise<EntryRow[]> {
   if (ids.length === 0) return [];
@@ -346,16 +407,17 @@ export async function getEntriesByIds(
               e.deleted_at, e.created_at
          FROM entries e
          JOIN people p ON p.id = e.person_id
-        WHERE e.id IN (${placeholders})
+        WHERE e.owner_user_id = ? AND e.id IN (${placeholders})
         ORDER BY e.id ASC`,
     )
-    .bind(...ids)
+    .bind(ownerUserId, ...ids)
     .all<EntryRow>();
   return res.results ?? [];
 }
 
 export async function softDeleteEntries(
   db: D1Database,
+  ownerUserId: number,
   ids: number[],
   nowIso: string = new Date().toISOString(),
 ): Promise<number> {
@@ -363,47 +425,54 @@ export async function softDeleteEntries(
   const placeholders = ids.map(() => "?").join(",");
   const res = await db
     .prepare(
-      `UPDATE entries SET deleted_at = ? WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+      `UPDATE entries SET deleted_at = ?
+        WHERE owner_user_id = ? AND id IN (${placeholders}) AND deleted_at IS NULL`,
     )
-    .bind(nowIso, ...ids)
+    .bind(nowIso, ownerUserId, ...ids)
     .run();
   return Number(res.meta?.changes ?? 0);
 }
 
 export async function restoreEntries(
   db: D1Database,
+  ownerUserId: number,
   ids: number[],
 ): Promise<number> {
   if (ids.length === 0) return 0;
   const placeholders = ids.map(() => "?").join(",");
   const res = await db
     .prepare(
-      `UPDATE entries SET deleted_at = NULL WHERE id IN (${placeholders}) AND deleted_at IS NOT NULL`,
+      `UPDATE entries SET deleted_at = NULL
+        WHERE owner_user_id = ? AND id IN (${placeholders}) AND deleted_at IS NOT NULL`,
     )
-    .bind(...ids)
+    .bind(ownerUserId, ...ids)
     .run();
   return Number(res.meta?.changes ?? 0);
 }
 
 export async function flipEntries(
   db: D1Database,
+  ownerUserId: number,
   ids: number[],
 ): Promise<EntryRow[]> {
-  const current = await getEntriesByIds(db, ids);
+  const current = await getEntriesByIds(db, ownerUserId, ids);
   const active = current.filter((e) => e.deleted_at === null);
   if (active.length === 0) return current;
 
   const stmts = active.map((entry) =>
     db
-      .prepare("UPDATE entries SET kind = ? WHERE id = ? AND deleted_at IS NULL")
-      .bind(flipKind(entry.kind), entry.id),
+      .prepare(
+        "UPDATE entries SET kind = ? WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL",
+      )
+      .bind(flipKind(entry.kind), entry.id, ownerUserId),
   );
   await db.batch(stmts);
-  return await getEntriesByIds(db, ids);
+  return await getEntriesByIds(db, ownerUserId, ids);
 }
 
 export async function updateEntry(
   db: D1Database,
+  ownerUserId: number,
   id: number,
   patch: {
     amount?: number;
@@ -430,6 +499,8 @@ export async function updateEntry(
     params.push(patch.kind);
   }
   if (patch.person_id !== undefined) {
+    const targetPerson = await getPersonById(db, ownerUserId, patch.person_id);
+    if (!targetPerson) return null;
     sets.push("person_id = ?");
     params.push(patch.person_id);
   }
@@ -443,20 +514,23 @@ export async function updateEntry(
   }
 
   if (sets.length > 0) {
-    params.push(id);
+    params.push(id, ownerUserId);
     await db
       .prepare(
-        `UPDATE entries SET ${sets.join(", ")} WHERE id = ? AND deleted_at IS NULL`,
+        `UPDATE entries SET ${sets.join(", ")} WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL`,
       )
       .bind(...params)
       .run();
   }
 
-  const rows = await getEntriesByIds(db, [id]);
+  const rows = await getEntriesByIds(db, ownerUserId, [id]);
   return rows[0] ?? null;
 }
 
-export async function getOpenBalances(db: D1Database): Promise<PersonBalance[]> {
+export async function getOpenBalances(
+  db: D1Database,
+  ownerUserId: number,
+): Promise<PersonBalance[]> {
   const res = await db
     .prepare(
       `SELECT p.id AS person_id,
@@ -474,12 +548,14 @@ export async function getOpenBalances(db: D1Database): Promise<PersonBalance[]> 
               COUNT(e.id) AS open_count
          FROM entries e
          JOIN people p ON p.id = e.person_id
-        WHERE e.settlement_id IS NULL
+        WHERE e.owner_user_id = ?
+          AND e.settlement_id IS NULL
           AND e.deleted_at IS NULL
         GROUP BY p.id, p.name
        HAVING open_count > 0
         ORDER BY ABS(net) DESC, p.name ASC`,
     )
+    .bind(ownerUserId)
     .all<PersonBalance>();
   return (res.results ?? []).map((row) => ({
     ...row,
@@ -494,6 +570,7 @@ export async function getOpenBalances(db: D1Database): Promise<PersonBalance[]> 
 
 export async function getRecentEntries(
   db: D1Database,
+  ownerUserId: number,
   limit = 10,
 ): Promise<EntryRow[]> {
   const res = await db
@@ -503,16 +580,17 @@ export async function getRecentEntries(
               e.deleted_at, e.created_at
          FROM entries e
          JOIN people p ON p.id = e.person_id
-        WHERE e.deleted_at IS NULL
+        WHERE e.owner_user_id = ?
+          AND e.deleted_at IS NULL
         ORDER BY e.id DESC
         LIMIT ?`,
     )
-    .bind(limit)
+    .bind(ownerUserId, limit)
     .all<EntryRow>();
   return res.results ?? [];
 }
 
-// ==================== DRAFTS ====================
+// ==================== DRAFTS (PER-OWNER) ====================
 
 function generateDraftId(): string {
   const bytes = new Uint8Array(6);
@@ -522,6 +600,7 @@ function generateDraftId(): string {
 
 export async function createDraft(
   db: D1Database,
+  ownerUserId: number,
   payload: DraftPayload,
   ttlSeconds = 600,
   now: Date = new Date(),
@@ -529,24 +608,29 @@ export async function createDraft(
   const id = generateDraftId();
   const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
   await db
-    .prepare("INSERT INTO drafts (id, payload, expires_at) VALUES (?, ?, ?)")
-    .bind(id, JSON.stringify(payload), expiresAt)
+    .prepare(
+      "INSERT INTO drafts (id, owner_user_id, payload, expires_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(id, ownerUserId, JSON.stringify(payload), expiresAt)
     .run();
   return id;
 }
 
 export async function getDraft(
   db: D1Database,
+  ownerUserId: number,
   id: string,
   now: Date = new Date(),
 ): Promise<DraftPayload | null> {
   const row = await db
-    .prepare("SELECT payload, expires_at FROM drafts WHERE id = ?")
-    .bind(id)
+    .prepare(
+      "SELECT payload, expires_at FROM drafts WHERE id = ? AND owner_user_id = ?",
+    )
+    .bind(id, ownerUserId)
     .first<{ payload: string; expires_at: string }>();
   if (!row) return null;
   if (row.expires_at < now.toISOString()) {
-    await deleteDraft(db, id);
+    await deleteDraft(db, ownerUserId, id);
     return null;
   }
   return JSON.parse(row.payload) as DraftPayload;
@@ -554,6 +638,7 @@ export async function getDraft(
 
 export async function updateDraft(
   db: D1Database,
+  ownerUserId: number,
   id: string,
   payload: DraftPayload,
   ttlSeconds = 600,
@@ -561,25 +646,35 @@ export async function updateDraft(
 ): Promise<void> {
   const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
   await db
-    .prepare("UPDATE drafts SET payload = ?, expires_at = ? WHERE id = ?")
-    .bind(JSON.stringify(payload), expiresAt, id)
+    .prepare(
+      "UPDATE drafts SET payload = ?, expires_at = ? WHERE id = ? AND owner_user_id = ?",
+    )
+    .bind(JSON.stringify(payload), expiresAt, id, ownerUserId)
     .run();
 }
 
-export async function deleteDraft(db: D1Database, id: string): Promise<void> {
-  await db.prepare("DELETE FROM drafts WHERE id = ?").bind(id).run();
+export async function deleteDraft(
+  db: D1Database,
+  ownerUserId: number,
+  id: string,
+): Promise<void> {
+  await db
+    .prepare("DELETE FROM drafts WHERE id = ? AND owner_user_id = ?")
+    .bind(id, ownerUserId)
+    .run();
 }
 
 export async function findActiveDraftByType<T extends DraftPayload["type"]>(
   db: D1Database,
+  ownerUserId: number,
   type: T,
   now: Date = new Date(),
 ): Promise<{ id: string; payload: Extract<DraftPayload, { type: T }> } | null> {
   const res = await db
     .prepare(
-      "SELECT id, payload, expires_at FROM drafts WHERE expires_at >= ? ORDER BY expires_at DESC LIMIT 20",
+      "SELECT id, payload, expires_at FROM drafts WHERE owner_user_id = ? AND expires_at >= ? ORDER BY expires_at DESC LIMIT 20",
     )
-    .bind(now.toISOString())
+    .bind(ownerUserId, now.toISOString())
     .all<{ id: string; payload: string; expires_at: string }>();
 
   for (const row of res.results ?? []) {

@@ -120,10 +120,8 @@ const FIXTURES: LiveFixture[] = [
 async function main() {
   loadDevVars();
   const env = {
-    AI_PRIMARY_PROVIDER: "openrouter",
     OPENROUTER_API_KEY: requireEnv("OPENROUTER_API_KEY"),
     OPENROUTER_MODEL: "google/gemini-2.5-flash-lite",
-    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     AI_TIMEOUT_MS: "8000",
   } as Env;
 

@@ -316,6 +316,7 @@ export interface V1ImportReport {
  */
 export async function importV1RowsIntoD1(
   db: D1Database,
+  ownerUserId: number,
   rows: V1ParsedRow[],
   nowIso: string = new Date().toISOString(),
 ): Promise<V1ImportReport> {
@@ -324,7 +325,6 @@ export async function importV1RowsIntoD1(
   let openInserted = 0;
   let closedInserted = 0;
 
-  // Cache one historical paid settlement per person for imported `da_chot` rows
   const legacySettlementByPerson = new Map<number, number>();
 
   async function getOrCreateLegacyPaidSettlement(
@@ -336,10 +336,10 @@ export async function importV1RowsIntoD1(
     const existing = await db
       .prepare(
         `SELECT id FROM settlements
-          WHERE person_id = ? AND month = 'v1-import' AND status = 'paid'
+          WHERE owner_user_id = ? AND person_id = ? AND month = 'v1-import' AND status = 'paid'
           LIMIT 1`,
       )
-      .bind(personId)
+      .bind(ownerUserId, personId)
       .first<{ id: number }>();
     if (existing?.id) {
       legacySettlementByPerson.set(personId, Number(existing.id));
@@ -348,10 +348,10 @@ export async function importV1RowsIntoD1(
 
     const res = await db
       .prepare(
-        `INSERT INTO settlements (person_id, month, net, status, created_at, paid_at)
-         VALUES (?, 'v1-import', 0, 'paid', ?, ?)`,
+        `INSERT INTO settlements (owner_user_id, person_id, month, net, status, created_at, paid_at)
+         VALUES (?, ?, 'v1-import', 0, 'paid', ?, ?)`,
       )
-      .bind(personId, nowIso, nowIso)
+      .bind(ownerUserId, personId, nowIso, nowIso)
       .run();
     const id = Number(res.meta?.last_row_id ?? 0);
     legacySettlementByPerson.set(personId, id);
@@ -359,7 +359,7 @@ export async function importV1RowsIntoD1(
   }
 
   for (const row of rows) {
-    const { person } = await getOrCreatePerson(db, row.personName);
+    const { person } = await getOrCreatePerson(db, ownerUserId, row.personName);
     const settlementId = row.isClosed
       ? await getOrCreateLegacyPaidSettlement(person.id)
       : null;
@@ -367,11 +367,12 @@ export async function importV1RowsIntoD1(
     const insertRes = await db
       .prepare(
         `INSERT OR IGNORE INTO entries
-          (person_id, kind, amount, note, entry_date, photo_file_id, source_update_id,
+          (owner_user_id, person_id, kind, amount, note, entry_date, photo_file_id, source_update_id,
            settlement_id, deleted_at, created_at, external_id)
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?)`,
       )
       .bind(
+        ownerUserId,
         person.id,
         row.kind,
         row.amount,
@@ -424,11 +425,12 @@ function sqlString(value: string): string {
  */
 export function buildIdempotentImportSql(
   rows: V1ParsedRow[],
+  ownerUserId = 0,
   nowIso: string = new Date().toISOString(),
 ): string {
   const statements: string[] = [];
+  const owner = Math.trunc(ownerUserId);
 
-  // 1. Ensure all people exist
   const uniquePeople = new Map<string, string>();
   const closedPeople = new Set<string>();
   for (const r of rows) {
@@ -442,36 +444,34 @@ export function buildIdempotentImportSql(
 
   for (const [norm, name] of uniquePeople.entries()) {
     statements.push(
-      `INSERT OR IGNORE INTO people (name, name_norm) VALUES (${sqlString(name)}, ${sqlString(norm)});`,
+      `INSERT OR IGNORE INTO people (owner_user_id, name, name_norm) VALUES (${owner}, ${sqlString(name)}, ${sqlString(norm)});`,
     );
   }
 
-  // 2. Ensure one legacy paid settlement per person that has `da_chot` rows
   for (const norm of closedPeople) {
     statements.push(
-      `INSERT INTO settlements (person_id, month, net, status, created_at, paid_at) ` +
-        `SELECT p.id, 'v1-import', 0, 'paid', ${sqlString(nowIso)}, ${sqlString(nowIso)} ` +
-        `FROM people p WHERE p.name_norm = ${sqlString(norm)} ` +
-        `AND NOT EXISTS (SELECT 1 FROM settlements s WHERE s.person_id = p.id AND s.month = 'v1-import' AND s.status = 'paid');`,
+      `INSERT INTO settlements (owner_user_id, person_id, month, net, status, created_at, paid_at) ` +
+        `SELECT ${owner}, p.id, 'v1-import', 0, 'paid', ${sqlString(nowIso)}, ${sqlString(nowIso)} ` +
+        `FROM people p WHERE p.owner_user_id = ${owner} AND p.name_norm = ${sqlString(norm)} ` +
+        `AND NOT EXISTS (SELECT 1 FROM settlements s WHERE s.owner_user_id = ${owner} AND s.person_id = p.id AND s.month = 'v1-import' AND s.status = 'paid');`,
     );
   }
 
-  // 3. Idempotent entry inserts keyed by unique external_id
   for (const r of rows) {
     const settlementExpr = r.isClosed
-      ? `(SELECT s.id FROM settlements s JOIN people p2 ON p2.id = s.person_id WHERE p2.name_norm = ${sqlString(r.personNorm)} AND s.month = 'v1-import' AND s.status = 'paid' LIMIT 1)`
+      ? `(SELECT s.id FROM settlements s JOIN people p2 ON p2.id = s.person_id WHERE s.owner_user_id = ${owner} AND p2.name_norm = ${sqlString(r.personNorm)} AND s.month = 'v1-import' AND s.status = 'paid' LIMIT 1)`
       : "NULL";
 
     statements.push(
-      `INSERT OR IGNORE INTO entries (person_id, kind, amount, note, entry_date, photo_file_id, source_update_id, settlement_id, deleted_at, created_at, external_id) ` +
-        `SELECT p.id, ${sqlString(r.kind)}, ${Math.round(r.amount)}, ${sqlString(r.note)}, ${sqlString(r.entryDate)}, NULL, NULL, ${settlementExpr}, NULL, ${sqlString(r.createdAt)}, ${sqlString(r.externalId)} ` +
-        `FROM people p WHERE p.name_norm = ${sqlString(r.personNorm)};`,
+      `INSERT OR IGNORE INTO entries (owner_user_id, person_id, kind, amount, note, entry_date, photo_file_id, source_update_id, settlement_id, deleted_at, created_at, external_id) ` +
+        `SELECT ${owner}, p.id, ${sqlString(r.kind)}, ${Math.round(r.amount)}, ${sqlString(r.note)}, ${sqlString(r.entryDate)}, NULL, NULL, ${settlementExpr}, NULL, ${sqlString(r.createdAt)}, ${sqlString(r.externalId)} ` +
+        `FROM people p WHERE p.owner_user_id = ${owner} AND p.name_norm = ${sqlString(r.personNorm)};`,
     );
 
     if (r.isClosed) {
       statements.push(
         `INSERT OR IGNORE INTO settlement_entries (settlement_id, entry_id) ` +
-          `SELECT e.settlement_id, e.id FROM entries e WHERE e.external_id = ${sqlString(r.externalId)} AND e.settlement_id IS NOT NULL;`,
+          `SELECT e.settlement_id, e.id FROM entries e WHERE e.owner_user_id = ${owner} AND e.external_id = ${sqlString(r.externalId)} AND e.settlement_id IS NOT NULL;`,
       );
     }
   }

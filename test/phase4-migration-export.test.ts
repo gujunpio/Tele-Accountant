@@ -66,14 +66,14 @@ describe("Phase 4 v1 GiaoDich CSV migration", () => {
     const { db } = createSqliteD1();
     const parsed = parseV1GiaoDichCsv(SAMPLE_V1_CSV);
 
-    const first = await importV1RowsIntoD1(db, parsed.rows);
+    const first = await importV1RowsIntoD1(db, 1001, parsed.rows);
     expect(first.insertedCount).toBe(6);
     expect(first.openInserted).toBe(4);
     expect(first.closedInserted).toBe(2);
     expect(first.skippedExistingCount).toBe(0);
 
     // Verify D1 open balances match v1 dry-run summary exactly
-    const balancesAfterFirst = await getOpenBalances(db);
+    const balancesAfterFirst = await getOpenBalances(db, 1001);
     const balMap = new Map(
       balancesAfterFirst.map((b) => [b.person_name, b.net]),
     );
@@ -82,20 +82,20 @@ describe("Phase 4 v1 GiaoDich CSV migration", () => {
     expect(balMap.get("Minh")).toBe(110000);
 
     // Second import MUST add 0 rows
-    const second = await importV1RowsIntoD1(db, parsed.rows);
+    const second = await importV1RowsIntoD1(db, 1001, parsed.rows);
     expect(second.insertedCount).toBe(0);
     expect(second.skippedExistingCount).toBe(6);
 
-    const allEntries = await getRecentEntries(db, 50);
+    const allEntries = await getRecentEntries(db, 1001, 50);
     expect(allEntries).toHaveLength(6);
-    const balancesAfterSecond = await getOpenBalances(db);
+    const balancesAfterSecond = await getOpenBalances(db, 1001);
     expect(balancesAfterSecond).toEqual(balancesAfterFirst);
   });
 
   it("generated idempotent SQL script produces identical balances and adds nothing when executed twice", async () => {
     const { db, sqlite } = createSqliteD1();
     const parsed = parseV1GiaoDichCsv(SAMPLE_V1_CSV);
-    const sql = buildIdempotentImportSql(parsed.rows, "2026-12-23T12:00:00Z");
+    const sql = buildIdempotentImportSql(parsed.rows, 1001, "2026-12-23T12:00:00Z");
 
     sqlite.exec(sql);
     const count1 = (
@@ -110,7 +110,7 @@ describe("Phase 4 v1 GiaoDich CSV migration", () => {
     ).c;
     expect(count2).toBe(6);
 
-    const balances = await getOpenBalances(db);
+    const balances = await getOpenBalances(db, 1001);
     const balMap = new Map(balances.map((b) => [b.person_name, b.net]));
     expect(balMap.get("Lan")).toBe(1200000);
     expect(balMap.get("Hùng")).toBe(-200000);
@@ -122,10 +122,11 @@ describe("Phase 4 CSV export (/xuat) and weekly cron backup", () => {
   it("generates UTF-8 BOM CSV with escaped Vietnamese text and open/closed status", async () => {
     const { db } = createSqliteD1();
     const parsed = parseV1GiaoDichCsv(SAMPLE_V1_CSV);
-    await importV1RowsIntoD1(db, parsed.rows);
+    await importV1RowsIntoD1(db, 1001, parsed.rows);
 
     const exported = await generateLedgerCsv(
       db,
+      1001,
       new Date("2026-12-23T10:00:00Z"),
     );
     expect(exported.csv.startsWith("\uFEFF")).toBe(true);
@@ -141,7 +142,7 @@ describe("Phase 4 CSV export (/xuat) and weekly cron backup", () => {
   it("handles /xuat command by sending CSV document without calling AI", async () => {
     const { db } = createSqliteD1();
     const parsed = parseV1GiaoDichCsv(SAMPLE_V1_CSV);
-    await importV1RowsIntoD1(db, parsed.rows);
+    await importV1RowsIntoD1(db, 1001, parsed.rows);
 
     const env: Env = {
       DB: db,
@@ -199,7 +200,7 @@ describe("Phase 4 CSV export (/xuat) and weekly cron backup", () => {
   it("sends weekly CSV backup via Telegram sendDocument in cron job", async () => {
     const { db } = createSqliteD1();
     const parsed = parseV1GiaoDichCsv(SAMPLE_V1_CSV);
-    await importV1RowsIntoD1(db, parsed.rows);
+    await importV1RowsIntoD1(db, 100001, parsed.rows);
 
     const env: Env = {
       DB: db,

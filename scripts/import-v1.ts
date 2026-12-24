@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { loadDevVars } from "./env-loader";
 import {
   buildIdempotentImportSql,
   parseV1GiaoDichCsv,
@@ -19,7 +20,12 @@ function usage(): void {
 }
 
 function main(): void {
+  loadDevVars();
   const args = process.argv.slice(2);
+  const ownerArg = args.find((a) => a.startsWith("--owner="));
+  const ownerUserId = Number(
+    ownerArg?.split("=")[1] ?? process.env.ALLOWED_TELEGRAM_USER_ID ?? 0,
+  );
   const fileArg = args.find((a) => !a.startsWith("--"));
   if (!fileArg) {
     usage();
@@ -80,7 +86,7 @@ function main(): void {
     return;
   }
 
-  const sql = buildIdempotentImportSql(parsed.rows);
+  const sql = buildIdempotentImportSql(parsed.rows, ownerUserId);
   const tmpDir = resolve(process.cwd(), ".wrangler", "tmp");
   mkdirSync(tmpDir, { recursive: true });
   const sqlFile = resolve(tmpDir, `import-v1-${Date.now()}.sql`);

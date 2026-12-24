@@ -1,26 +1,39 @@
 import { Hono } from "hono";
+import {
+  ensureAdminBootstrapped,
+  getUserByQrSlug,
+  type UserProfile,
+} from "../db/users";
 import type { Env } from "../env";
 
-export function getStaticQrPageUrl(env: Env): string | null {
-  const fileId = env.STATIC_QR_FILE_ID?.trim();
+export function getUserStaticQrPageUrl(
+  env: Env,
+  user: UserProfile,
+): string | null {
   const baseUrl = env.WORKER_URL?.trim().replace(/\/+$/, "");
-  if (!fileId || !baseUrl || !baseUrl.startsWith("https://")) {
-    return null;
+  if (!baseUrl || !baseUrl.startsWith("https://")) return null;
+  if (!user.static_qr_file_id) return null;
+  if (user.qr_slug) {
+    return `${baseUrl}/qr/${encodeURIComponent(user.qr_slug)}`;
   }
   return `${baseUrl}/qr`;
 }
 
-async function fetchStaticQrBytes(
+async function fetchTelegramPhotoBytes(
   env: Env,
+  fileId: string | null | undefined,
   fetchImpl: typeof fetch,
-): Promise<{ ok: true; bytes: ArrayBuffer; contentType: string } | { ok: false; status: number; error: string }> {
-  const fileId = env.STATIC_QR_FILE_ID?.trim();
-  if (!fileId) {
+): Promise<
+  | { ok: true; bytes: ArrayBuffer; contentType: string }
+  | { ok: false; status: number; error: string }
+> {
+  const cleanId = fileId?.trim();
+  if (!cleanId) {
     return { ok: false, status: 404, error: "Chưa cấu hình ảnh QR tĩnh." };
   }
 
   const getFileRes = await fetchImpl(
-    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`,
+    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(cleanId)}`,
   );
   const getFileJson = (await getFileRes.json().catch(() => ({}))) as {
     ok?: boolean;
@@ -58,16 +71,8 @@ async function fetchStaticQrBytes(
   };
 }
 
-export function createStaticQrRouter(options: { fetchImpl?: typeof fetch } = {}) {
-  const router = new Hono<{ Bindings: Env }>();
-  const fetchImpl = options.fetchImpl ?? fetch;
-
-  router.get("/", (c) => {
-    if (!c.env.STATIC_QR_FILE_ID?.trim()) {
-      return c.text("Chưa cấu hình ảnh QR tĩnh.", 404);
-    }
-
-    const html = `<!doctype html>
+function renderStaticQrHtml(imagePath: string, downloadPath: string): string {
+  return `<!doctype html>
 <html lang="vi">
   <head>
     <meta charset="utf-8" />
@@ -95,15 +100,8 @@ export function createStaticQrRouter(options: { fetchImpl?: typeof fetch } = {})
         box-shadow: 0 8px 30px rgba(15, 23, 42, 0.08);
         text-align: center;
       }
-      h1 {
-        margin: 0 0 6px;
-        font-size: 18px;
-      }
-      p.sub {
-        margin: 0 0 14px;
-        font-size: 13.5px;
-        color: #475569;
-      }
+      h1 { margin: 0 0 6px; font-size: 18px; }
+      p.sub { margin: 0 0 14px; font-size: 13.5px; color: #475569; }
       .qr-img {
         width: 100%;
         height: auto;
@@ -135,23 +133,36 @@ export function createStaticQrRouter(options: { fetchImpl?: typeof fetch } = {})
     <main class="wrap">
       <h1>Mã QR chuyển khoản (tự nhập số tiền)</h1>
       <p class="sub">Tải ảnh về rồi quét trong app ngân hàng để tự nhập số tiền bất kỳ.</p>
-      <img class="qr-img" src="/qr/image" alt="Mã QR chuyển khoản" />
-      <a class="dl-btn" href="/qr/download" download="QR-Chuyen-Khoan.jpg">📥 Tải ảnh QR về máy</a>
+      <img class="qr-img" src="${imagePath}" alt="Mã QR chuyển khoản" />
+      <a class="dl-btn" href="${downloadPath}" download="QR-Chuyen-Khoan.jpg">📥 Tải ảnh QR về máy</a>
       <p class="tip">Mẹo trên iPhone: nếu ảnh không tự lưu, hãy nhấn giữ trực tiếp vào ảnh ở trên rồi chọn <b>Lưu vào Ảnh</b>.</p>
     </main>
   </body>
 </html>`;
+}
 
-    return c.html(html, 200, {
+async function resolveDefaultAdminQrFileId(env: Env): Promise<string | null> {
+  const admin = await ensureAdminBootstrapped(env.DB, env);
+  return admin?.static_qr_file_id || env.STATIC_QR_FILE_ID?.trim() || null;
+}
+
+export function createStaticQrRouter(options: { fetchImpl?: typeof fetch } = {}) {
+  const router = new Hono<{ Bindings: Env }>();
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  // Backwards-compatible default /qr (Admin's static QR)
+  router.get("/", async (c) => {
+    const fileId = await resolveDefaultAdminQrFileId(c.env);
+    if (!fileId) return c.text("Chưa cấu hình ảnh QR tĩnh.", 404);
+    return c.html(renderStaticQrHtml("/qr/image", "/qr/download"), 200, {
       "Cache-Control": "public, max-age=300",
     });
   });
 
   router.get("/image", async (c) => {
-    const res = await fetchStaticQrBytes(c.env, fetchImpl);
-    if (!res.ok) {
-      return c.text(res.error, res.status as 404 | 502);
-    }
+    const fileId = await resolveDefaultAdminQrFileId(c.env);
+    const res = await fetchTelegramPhotoBytes(c.env, fileId, fetchImpl);
+    if (!res.ok) return c.text(res.error, res.status as 404 | 502);
     return new Response(res.bytes, {
       status: 200,
       headers: {
@@ -162,10 +173,60 @@ export function createStaticQrRouter(options: { fetchImpl?: typeof fetch } = {})
   });
 
   router.get("/download", async (c) => {
-    const res = await fetchStaticQrBytes(c.env, fetchImpl);
-    if (!res.ok) {
-      return c.text(res.error, res.status as 404 | 502);
+    const fileId = await resolveDefaultAdminQrFileId(c.env);
+    const res = await fetchTelegramPhotoBytes(c.env, fileId, fetchImpl);
+    if (!res.ok) return c.text(res.error, res.status as 404 | 502);
+    const ext = res.contentType === "image/png" ? "png" : "jpg";
+    return new Response(res.bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": res.contentType,
+        "Content-Disposition": `attachment; filename="QR-Chuyen-Khoan.${ext}"`,
+        "Cache-Control": "public, max-age=3600",
+      },
+    });
+  });
+
+  // Per-user static QR routes: /qr/:slug, /qr/:slug/image, /qr/:slug/download
+  router.get("/:slug", async (c) => {
+    const slug = c.req.param("slug");
+    const user = await getUserByQrSlug(c.env.DB, slug);
+    if (!user?.static_qr_file_id) {
+      return c.text("Không tìm thấy mã QR này.", 404);
     }
+    const safeSlug = encodeURIComponent(slug);
+    return c.html(
+      renderStaticQrHtml(`/qr/${safeSlug}/image`, `/qr/${safeSlug}/download`),
+      200,
+      { "Cache-Control": "public, max-age=300" },
+    );
+  });
+
+  router.get("/:slug/image", async (c) => {
+    const user = await getUserByQrSlug(c.env.DB, c.req.param("slug"));
+    const res = await fetchTelegramPhotoBytes(
+      c.env,
+      user?.static_qr_file_id,
+      fetchImpl,
+    );
+    if (!res.ok) return c.text(res.error, res.status as 404 | 502);
+    return new Response(res.bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": res.contentType,
+        "Cache-Control": "public, max-age=3600",
+      },
+    });
+  });
+
+  router.get("/:slug/download", async (c) => {
+    const user = await getUserByQrSlug(c.env.DB, c.req.param("slug"));
+    const res = await fetchTelegramPhotoBytes(
+      c.env,
+      user?.static_qr_file_id,
+      fetchImpl,
+    );
+    if (!res.ok) return c.text(res.error, res.status as 404 | 502);
     const ext = res.contentType === "image/png" ? "png" : "jpg";
     return new Response(res.bytes, {
       status: 200,

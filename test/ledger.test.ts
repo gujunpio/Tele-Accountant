@@ -107,13 +107,15 @@ describe("deterministic arithmetic and parsing helpers", () => {
 });
 
 describe("SQLite D1 ledger operations", () => {
+  const OWNER = 100001;
+
   it("computes net = lend - borrow - payment_in + payment_out accurately", async () => {
     const { db } = createSqliteD1();
-    const { person: nam } = await getOrCreatePerson(db, "Nam");
-    const { person: huy } = await getOrCreatePerson(db, "Huy");
-    await saveAlias(db, "anh nam", nam.id);
+    const { person: nam } = await getOrCreatePerson(db, OWNER, "Nam");
+    const { person: huy } = await getOrCreatePerson(db, OWNER, "Huy");
+    await saveAlias(db, OWNER, "anh nam", nam.id);
 
-    await insertEntries(db, [
+    await insertEntries(db, OWNER, [
       {
         person_id: nam.id,
         person_name: nam.name,
@@ -156,7 +158,7 @@ describe("SQLite D1 ledger operations", () => {
       },
     ]);
 
-    const balances = await getOpenBalances(db);
+    const balances = await getOpenBalances(db, OWNER);
     const namBal = balances.find((b) => b.person_id === nam.id);
     const huyBal = balances.find((b) => b.person_id === huy.id);
     expect(namBal?.net).toBe(125000); // 200k - 75k
@@ -165,7 +167,7 @@ describe("SQLite D1 ledger operations", () => {
 
   it("supports soft delete, restore, flip, and update", async () => {
     const { db } = createSqliteD1();
-    const { entries } = await insertEntries(db, [
+    const { entries } = await insertEntries(db, OWNER, [
       {
         person_id: null,
         person_name: "Minh",
@@ -180,21 +182,21 @@ describe("SQLite D1 ledger operations", () => {
     const id = entries[0]!.id;
 
     // Flip lend -> borrow
-    const flipped = await flipEntries(db, [id]);
+    const flipped = await flipEntries(db, OWNER, [id]);
     expect(flipped[0]?.kind).toBe("borrow");
 
     // Edit amount & note
-    const edited = await updateEntry(db, id, { amount: 180000, note: "cơm trưa" });
+    const edited = await updateEntry(db, OWNER, id, { amount: 180000, note: "cơm trưa" });
     expect(edited?.amount).toBe(180000);
     expect(edited?.note).toBe("cơm trưa");
 
     // Soft delete -> disappears from open balances and recent entries
-    await softDeleteEntries(db, [id]);
-    expect(await getOpenBalances(db)).toHaveLength(0);
-    expect(await getRecentEntries(db, 10)).toHaveLength(0);
+    await softDeleteEntries(db, OWNER, [id]);
+    expect(await getOpenBalances(db, OWNER)).toHaveLength(0);
+    expect(await getRecentEntries(db, OWNER, 10)).toHaveLength(0);
 
     // Restore -> comes back
-    await restoreEntries(db, [id]);
-    expect((await getOpenBalances(db))[0]?.net).toBe(-180000);
+    await restoreEntries(db, OWNER, [id]);
+    expect((await getOpenBalances(db, OWNER))[0]?.net).toBe(-180000);
   });
 });

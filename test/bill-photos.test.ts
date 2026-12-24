@@ -56,8 +56,8 @@ async function makeSignedInitData(): Promise<string> {
 describe("Bill photo attach-later, view, and delete", () => {
   it("Mini App uploads, views via secure proxy, and removes a bill photo on an existing entry", async () => {
     const { db } = createSqliteD1();
-    const { person } = await getOrCreatePerson(db, "Minh");
-    const { entries } = await insertEntries(db, [
+    const { person } = await getOrCreatePerson(db, OWNER_ID, "Minh");
+    const { entries } = await insertEntries(db, OWNER_ID, [
       {
         person_id: person.id,
         person_name: person.name,
@@ -164,14 +164,14 @@ describe("Bill photo attach-later, view, and delete", () => {
       env,
     );
     expect(delRes.status).toBe(200);
-    const afterDel = await getEntriesByIds(db, [entryId]);
+    const afterDel = await getEntriesByIds(db, OWNER_ID, [entryId]);
     expect(afterDel[0]?.photo_file_id).toBeNull();
   });
 
   it("Bot supports attaching a photo later via edit menu AND via 1-tap quick-attach when sending a photo alone", async () => {
     const { db } = createSqliteD1();
-    const { person } = await getOrCreatePerson(db, "Nam");
-    const { entries } = await insertEntries(db, [
+    const { person } = await getOrCreatePerson(db, OWNER_ID, "Nam");
+    const { entries } = await insertEntries(db, OWNER_ID, [
       {
         person_id: person.id,
         person_name: person.name,
@@ -264,7 +264,7 @@ describe("Bill photo attach-later, view, and delete", () => {
       },
     } as Update);
 
-    expect((await getEntriesByIds(db, [entry1Id]))[0]?.photo_file_id).toBe(
+    expect((await getEntriesByIds(db, OWNER_ID, [entry1Id]))[0]?.photo_file_id).toBe(
       "photo_for_entry1",
     );
 
@@ -327,7 +327,7 @@ describe("Bill photo attach-later, view, and delete", () => {
       },
     } as Update);
 
-    expect((await getEntriesByIds(db, [entry2Id]))[0]?.photo_file_id).toBe(
+    expect((await getEntriesByIds(db, OWNER_ID, [entry2Id]))[0]?.photo_file_id).toBe(
       "photo_for_entry2",
     );
     // Zero AI calls across the entire attach-later flow!

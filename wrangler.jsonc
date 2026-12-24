@@ -11,9 +11,7 @@
     "region": "gcp:asia-southeast1"
   },
   "vars": {
-    "GEMINI_MODEL": "gemini-3.1-flash-lite",
     "OPENROUTER_MODEL": "google/gemini-2.5-flash-lite",
-    "AI_PRIMARY_PROVIDER": "openrouter",
     "AI_TIMEOUT_MS": "8000",
     "WORKER_URL": "https://accountant-tele.mkt-kos.workers.dev"
   },

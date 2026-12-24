@@ -14,6 +14,7 @@ export interface BankConfig {
   bankId: string;
   accountNo: string;
   accountName: string;
+  transferOwnerName?: string;
 }
 
 const BANK_BINS: Record<string, string> = {
@@ -145,10 +146,14 @@ export function buildTransferMemo(
   bank: BankConfig | null,
 ): string {
   const personAscii = toTitleCaseAscii(personName).slice(0, 20);
+  const customOwner = bank?.transferOwnerName
+    ? toTitleCaseAscii(bank.transferOwnerName)
+    : "";
   const holderWords = bank?.accountName
     ? toTitleCaseAscii(bank.accountName).split(" ").filter(Boolean)
     : [];
-  const ownerFirstName = holderWords[holderWords.length - 1] ?? "";
+  const ownerFirstName =
+    customOwner || holderWords[holderWords.length - 1] || "";
   const base = ownerFirstName
     ? `Chuyen khoan cho ${ownerFirstName}`
     : "Chuyen khoan";

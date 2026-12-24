@@ -1,11 +1,11 @@
 import { Hono } from "hono";
 import type { Update } from "grammy/types";
-import { runSpikeAi } from "./ai/spike";
 import { createMiniAppRouter } from "./api/miniapp";
 import { createStaticQrRouter } from "./api/static-qr";
 import { createCoreBot, type CreateCoreBotOptions } from "./bot/core-bot";
 import { createDraft } from "./db/ledger";
 import { markUpdateProcessed, pingD1 } from "./db/updates";
+import { getUserById } from "./db/users";
 import type { Env } from "./env";
 import { sendWeeklyBackup } from "./ledger/export";
 import { verifyWebhookSecret } from "./utils/security";
@@ -13,10 +13,6 @@ import { verifyWebhookSecret } from "./utils/security";
 export interface AppOptions {
   botOptions?: CreateCoreBotOptions;
   fetchImpl?: typeof fetch;
-  /**
-   * When true (used in unit tests), await webhook processing inline instead of
-   * detaching via ExecutionContext.waitUntil.
-   */
   awaitWebhookProcessing?: boolean;
 }
 
@@ -29,7 +25,7 @@ export function createApp(options: AppOptions = {}) {
       const d1 = await pingD1(c.env.DB);
       return c.json({
         ok: true,
-        phase: 4,
+        phase: 5,
         colo: cf?.colo ?? "local",
         d1,
       });
@@ -37,7 +33,7 @@ export function createApp(options: AppOptions = {}) {
       return c.json(
         {
           ok: false,
-          phase: 4,
+          phase: 5,
           colo: cf?.colo ?? "local",
           error: err instanceof Error ? err.message : String(err),
         },
@@ -92,7 +88,7 @@ export function createApp(options: AppOptions = {}) {
         await bot.handleUpdate(update);
       } catch (err) {
         console.error("Failed to process Telegram update:", err);
-        await sendFallbackErrorIfAllowed(c.env, update, options.botOptions);
+        await sendFallbackErrorIfActive(c.env, update, options.botOptions);
       }
     })();
 
@@ -105,70 +101,25 @@ export function createApp(options: AppOptions = {}) {
     return c.json({ ok: true }, 200);
   });
 
-  app.post("/api/spike/gemini-check", async (c) => {
-    const startedAt = Date.now();
-    const secretHeader = c.req.header("X-Telegram-Bot-Api-Secret-Token");
-    if (!verifyWebhookSecret(secretHeader, c.env.TELEGRAM_WEBHOOK_SECRET)) {
-      return c.json({ ok: false, error: "Unauthorized" }, 401);
-    }
-
-    const allowFallback = c.req.query("fallback") === "1";
-    let prompt = "chi hộ Minh 150k tiền cơm";
-    try {
-      const body = await c.req.json<{ text?: string }>();
-      if (typeof body?.text === "string" && body.text.trim()) {
-        prompt = body.text.trim();
-      }
-    } catch {
-      // Optional body
-    }
-
-    const cf = (c.req.raw as Request & { cf?: { colo?: string } }).cf;
-    const d1 = await pingD1(c.env.DB);
-    const ai = await runSpikeAi(prompt, c.env, {
-      allowFallback,
-      fetchImpl: options.fetchImpl,
-    });
-    const totalMs = Date.now() - startedAt;
-
-    return c.json(
-      {
-        ok: d1.ok && ai.ok,
-        colo: cf?.colo ?? "local",
-        d1Ms: d1.latencyMs,
-        processedCount: d1.processedCount,
-        provider: ai.provider,
-        model: ai.model,
-        fallbackUsed: ai.fallbackUsed,
-        locationBlocked: ai.locationBlocked,
-        httpStatus: ai.httpStatus,
-        aiMs: ai.latencyMs,
-        totalMs,
-        output: ai.data ?? null,
-        error: ai.error ?? null,
-      },
-      ai.ok ? 200 : 502,
-    );
-  });
-
   return app;
 }
 
-async function sendFallbackErrorIfAllowed(
+async function sendFallbackErrorIfActive(
   env: Env,
   update: Update,
   botOptions?: CreateCoreBotOptions,
 ): Promise<void> {
   const msg = update.message;
-  if (!msg || msg.chat.type !== "private") return;
-  const allowedId = env.ALLOWED_TELEGRAM_USER_ID?.trim();
-  if (!allowedId || String(msg.from?.id ?? "") !== allowedId) return;
+  if (!msg || msg.chat.type !== "private" || !msg.from?.id) return;
+
+  const user = await getUserById(env.DB, msg.from.id);
+  if (!user || user.status !== "active") return;
 
   const rawText = msg.text?.trim() || msg.caption?.trim() || "";
   if (!rawText || rawText.startsWith("/")) return;
 
   try {
-    const retryId = await createDraft(env.DB, {
+    const retryId = await createDraft(env.DB, user.telegram_user_id, {
       type: "retry",
       raw_text: rawText,
       photo_file_id: msg.photo?.[msg.photo.length - 1]?.file_id ?? null,
@@ -181,7 +132,9 @@ async function sendFallbackErrorIfAllowed(
       {
         parse_mode: "HTML",
         reply_markup: {
-          inline_keyboard: [[{ text: "🔄 Thử lại", callback_data: `rt:${retryId}` }]],
+          inline_keyboard: [
+            [{ text: "🔄 Thử lại", callback_data: `rt:${retryId}` }],
+          ],
         },
       },
     );

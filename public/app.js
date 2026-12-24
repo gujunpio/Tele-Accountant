@@ -33,6 +33,9 @@
   // ==================== STATE ====================
   const state = {
     today: "",
+    user: null,
+    aiUsage: { used: 0, limit: 50 },
+    teamUsers: null,
     people: [],
     balances: [],
     bank: null,
@@ -261,6 +264,9 @@
       const dateInput = document.getElementById("date-input");
       if (!dateInput.value) dateInput.value = data.today;
     }
+    if (data.user) state.user = data.user;
+    if (data.aiUsage) state.aiUsage = data.aiUsage;
+    if (data.teamUsers !== undefined) state.teamUsers = data.teamUsers;
     if (Array.isArray(data.people)) state.people = data.people;
     if (Array.isArray(data.balances)) state.balances = data.balances;
     if (data.bank !== undefined) state.bank = data.bank;
@@ -269,6 +275,7 @@
     renderSplitCard();
     renderDebtsList();
     renderSettlePersonSelect();
+    renderSettingsTab();
   }
 
   async function refreshBootstrap() {
@@ -1715,6 +1722,206 @@
       haptic("error");
       showToast(err.message || "Gộp thất bại");
     }
+  });
+
+  // ==================== TAB 4: CÀI ĐẶT & ADMIN TEAM ====================
+  function updateMemoPreview() {
+    const nameInput = document.getElementById("set-transfer-name").value.trim();
+    const accName = document.getElementById("set-bank-name").value.trim();
+    const words = accName.split(/\s+/).filter(Boolean);
+    const shortName = nameInput || (words.length ? words[words.length - 1] : "Ban");
+    const asciiShort = shortName
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .replace(/Đ/g, "D");
+    const titled = asciiShort
+      ? asciiShort.charAt(0).toUpperCase() + asciiShort.slice(1).toLowerCase()
+      : "Ban";
+    document.getElementById("set-memo-preview").textContent =
+      `Ví dụ nội dung CK: Minh - Chuyen khoan cho ${titled}`;
+  }
+
+  function renderSettingsTab() {
+    const u = state.user;
+    if (u) {
+      const bankSel = document.getElementById("set-bank-id");
+      if (u.bank_id && !Array.from(bankSel.options).some((o) => o.value === u.bank_id)) {
+        const customOpt = el("option", "", u.bank_id);
+        customOpt.value = u.bank_id;
+        bankSel.appendChild(customOpt);
+      }
+      bankSel.value = u.bank_id || "";
+      document.getElementById("set-bank-no").value = u.bank_account_no || "";
+      document.getElementById("set-bank-name").value = u.bank_account_name || "";
+      document.getElementById("set-transfer-name").value = u.transfer_owner_name || "";
+      updateMemoPreview();
+
+      const previewWrap = document.getElementById("static-qr-preview-wrap");
+      const delQrBtn = document.getElementById("delete-static-qr-btn");
+      if (u.has_static_qr && u.qr_slug) {
+        previewWrap.classList.remove("hidden");
+        delQrBtn.classList.remove("hidden");
+        document.getElementById("static-qr-preview-img").src =
+          `/qr/${encodeURIComponent(u.qr_slug)}/image?v=${state.photoVersion}`;
+        document.getElementById("static-qr-link-text").textContent =
+          u.static_qr_url || `${window.location.origin}/qr/${u.qr_slug}`;
+      } else {
+        previewWrap.classList.add("hidden");
+        delQrBtn.classList.add("hidden");
+      }
+    }
+
+    document.getElementById("ai-quota-text").textContent =
+      `${state.aiUsage.used} / ${state.aiUsage.limit} lượt`;
+
+    const adminCard = document.getElementById("admin-team-card");
+    const teamList = document.getElementById("admin-team-list");
+    if (u && u.role === "admin" && Array.isArray(state.teamUsers)) {
+      adminCard.classList.remove("hidden");
+      teamList.textContent = "";
+      for (const m of state.teamUsers) {
+        const row = el("div", "manage-person-row");
+        const top = el("div", "row-between");
+        const handle = m.username ? ` (@${m.username})` : "";
+        top.appendChild(el("strong", "", `${m.display_name}${handle}`));
+        const badge =
+          m.role === "admin"
+            ? "👑 Admin"
+            : m.status === "active"
+              ? "✅ Hoạt động"
+              : m.status === "pending"
+                ? "⏳ Chờ duyệt"
+                : "🔒 Đã khoá";
+        top.appendChild(el("span", "hint-text", badge));
+        row.appendChild(top);
+
+        if (m.role !== "admin") {
+          const actions = el("div", "manage-person-actions");
+          if (m.status !== "active") {
+            const okBtn = el("button", "entry-btn photo-has", "✅ Duyệt / Mở lại");
+            okBtn.type = "button";
+            okBtn.addEventListener("click", () => updateTeamMemberStatus(m.telegram_user_id, "active"));
+            actions.appendChild(okBtn);
+          }
+          if (m.status !== "blocked") {
+            const blockBtn = el("button", "entry-btn danger", "🔒 Khoá");
+            blockBtn.type = "button";
+            blockBtn.addEventListener("click", () => updateTeamMemberStatus(m.telegram_user_id, "blocked"));
+            actions.appendChild(blockBtn);
+          }
+          row.appendChild(actions);
+        }
+        teamList.appendChild(row);
+      }
+    } else {
+      adminCard.classList.add("hidden");
+    }
+  }
+
+  async function updateTeamMemberStatus(userId, status) {
+    try {
+      const res = await apiRequest(`/api/app/admin/users/${userId}/status`, {
+        method: "POST",
+        json: { status },
+      });
+      haptic("success");
+      state.teamUsers = res.teamUsers;
+      renderSettingsTab();
+      showToast(status === "active" ? "Đã duyệt thành viên!" : "Đã khoá thành viên");
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Cập nhật thất bại");
+    }
+  }
+
+  document.getElementById("set-transfer-name").addEventListener("input", updateMemoPreview);
+  document.getElementById("set-bank-name").addEventListener("input", updateMemoPreview);
+
+  document.getElementById("save-settings-btn").addEventListener("click", async () => {
+    const btn = document.getElementById("save-settings-btn");
+    btn.disabled = true;
+    btn.textContent = "Đang lưu...";
+    try {
+      const res = await apiRequest("/api/app/settings", {
+        method: "PATCH",
+        json: {
+          bank_id: document.getElementById("set-bank-id").value,
+          bank_account_no: document.getElementById("set-bank-no").value.trim(),
+          bank_account_name: document.getElementById("set-bank-name").value.trim(),
+          transfer_owner_name: document.getElementById("set-transfer-name").value.trim(),
+        },
+      });
+      haptic("success");
+      state.user = res.user;
+      state.bank = res.bank;
+      state.settlePreview = null;
+      renderSettingsTab();
+      showToast("Đã lưu thông tin ngân hàng của bạn!");
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Lưu cài đặt thất bại");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "💾 Lưu thông tin ngân hàng";
+    }
+  });
+
+  const staticQrFileInput = document.getElementById("static-qr-file");
+  document.getElementById("upload-static-qr-btn").addEventListener("click", () => {
+    staticQrFileInput.value = "";
+    staticQrFileInput.click();
+  });
+  staticQrFileInput.addEventListener("change", async () => {
+    const file = staticQrFileInput.files && staticQrFileInput.files[0];
+    if (!file) return;
+    showToast("Đang tải ảnh QR tĩnh lên...");
+    try {
+      const compressed = await compressImageIfNeeded(file);
+      const form = new FormData();
+      form.append("photo", compressed, "qr-static.jpg");
+      const res = await apiRequest("/api/app/settings/static-qr", {
+        method: "POST",
+        body: form,
+      });
+      haptic("success");
+      state.user = res.user;
+      state.photoVersion += 1;
+      renderSettingsTab();
+      showToast("Đã cập nhật ảnh QR tĩnh!");
+    } catch (err) {
+      haptic("error");
+      showToast(err.message || "Tải ảnh QR thất bại");
+    }
+  });
+
+  document.getElementById("delete-static-qr-btn").addEventListener("click", async () => {
+    try {
+      const res = await apiRequest("/api/app/settings/static-qr", { method: "DELETE" });
+      haptic("light");
+      state.user = res.user;
+      renderSettingsTab();
+      showToast("Đã gỡ ảnh QR tĩnh");
+    } catch (err) {
+      showToast(err.message || "Không gỡ được ảnh QR");
+    }
+  });
+
+  document.getElementById("copy-static-qr-btn").addEventListener("click", async () => {
+    const link = document.getElementById("static-qr-link-text").textContent;
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      haptic("success");
+      showToast("Đã copy đường link QR tĩnh!");
+    } catch {
+      showToast(link);
+    }
+  });
+
+  document.getElementById("refresh-team-btn").addEventListener("click", () => {
+    haptic("light");
+    refreshBootstrap();
   });
 
   // ==================== WIRE NAV & BOOT ====================

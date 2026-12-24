@@ -226,6 +226,94 @@
             </div>
           </div>
         </section>
+
+        <!-- TAB 4: CÀI ĐẶT -->
+        <section id="tab-settings" class="tab-panel" aria-label="Cài đặt">
+          <div class="card">
+            <div class="field-label">Tài khoản ngân hàng nhận tiền</div>
+            <div class="settings-form">
+              <div>
+                <label class="field-label" for="set-bank-id">Mã ngân hàng</label>
+                <select id="set-bank-id" class="text-input">
+                  <option value="">-- Chọn ngân hàng --</option>
+                  <option value="VCB">VCB — Vietcombank</option>
+                  <option value="MB">MB — MBBank</option>
+                  <option value="TCB">TCB — Techcombank</option>
+                  <option value="ACB">ACB</option>
+                  <option value="BIDV">BIDV</option>
+                  <option value="ICB">ICB — VietinBank</option>
+                  <option value="VPB">VPB — VPBank</option>
+                  <option value="TPB">TPB — TPBank</option>
+                  <option value="STB">STB — Sacombank</option>
+                  <option value="VIB">VIB</option>
+                  <option value="SHB">SHB</option>
+                  <option value="MSB">MSB</option>
+                  <option value="HDB">HDB — HDBank</option>
+                  <option value="OCB">OCB</option>
+                  <option value="VBA">VBA — Agribank</option>
+                  <option value="TIMO">TIMO</option>
+                  <option value="CAKE">CAKE</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="set-bank-no">Số tài khoản</label>
+                <input id="set-bank-no" type="text" maxlength="40" placeholder="VD: 0123456789" class="text-input" />
+              </div>
+              <div>
+                <label class="field-label" for="set-bank-name">Tên chủ tài khoản (không dấu)</label>
+                <input id="set-bank-name" type="text" maxlength="80" placeholder="VD: NGUYEN VAN A" class="text-input" />
+              </div>
+              <div>
+                <label class="field-label" for="set-transfer-name">Tên ngắn trong nội dung CK</label>
+                <input id="set-transfer-name" type="text" maxlength="40" placeholder="VD: Hieu (để trống sẽ lấy tên cuối)" class="text-input" />
+                <div id="set-memo-preview" class="hint-text" style="margin-top:4px;"></div>
+              </div>
+              <button type="button" id="save-settings-btn" class="btn-primary btn-block">
+                💾 Lưu thông tin ngân hàng
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="field-label">Ảnh mã QR tĩnh (cho người chuyển tự nhập số tiền)</div>
+            <div class="hint-text" style="margin-bottom:10px;">
+              Ảnh này sẽ có đường link riêng gắn ở cuối mỗi phiếu đối soát để bạn bè tải về khi muốn chuyển số tiền khác.
+            </div>
+            <div id="static-qr-preview-wrap" class="static-qr-box hidden">
+              <img id="static-qr-preview-img" alt="Mã QR tĩnh" />
+              <div class="static-qr-link-row">
+                <span id="static-qr-link-text" class="hint-text"></span>
+                <button type="button" id="copy-static-qr-btn" class="btn-link">Copy link</button>
+              </div>
+            </div>
+            <div class="two-col">
+              <button type="button" id="upload-static-qr-btn" class="btn-secondary">
+                📷 Tải / Đổi ảnh QR
+              </button>
+              <button type="button" id="delete-static-qr-btn" class="btn-danger hidden">
+                🗑️ Gỡ ảnh QR
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <div class="field-label" style="margin:0;">Hạn mức phân tích AI hôm nay</div>
+              <strong id="ai-quota-text" class="hint-text">0 / 50</strong>
+            </div>
+            <div class="hint-text" style="margin-top:6px;">
+              Nhập tay qua Mini App luôn không giới hạn. Hạn mức AI tự đặt lại mỗi ngày.
+            </div>
+          </div>
+
+          <div id="admin-team-card" class="card hidden">
+            <div class="row-between">
+              <div class="field-label" style="margin:0;">👑 Quản lý thành viên Team</div>
+              <button type="button" id="refresh-team-btn" class="btn-link">Làm mới</button>
+            </div>
+            <div id="admin-team-list" class="stack-list" style="margin-top:10px;"></div>
+          </div>
+        </section>
       </main>
 
       <!-- Bottom Navigation -->
@@ -241,6 +329,10 @@
         <button type="button" class="tab-item" data-tab="settle">
           <span class="tab-icon">🧾</span>
           <span>Chốt sổ</span>
+        </button>
+        <button type="button" class="tab-item" data-tab="settings">
+          <span class="tab-icon">⚙️</span>
+          <span>Cài đặt</span>
         </button>
       </nav>
 
@@ -278,9 +370,10 @@
         </div>
       </div>
 
-      <!-- Hidden file inputs for bill photo upload -->
+      <!-- Hidden file inputs for bill photo & static QR upload -->
       <input id="quick-photo-file" type="file" accept="image/*" class="hidden" />
       <input id="entry-photo-file" type="file" accept="image/*" class="hidden" />
+      <input id="static-qr-file" type="file" accept="image/*" class="hidden" />
 
       <!-- Bill Photo Lightbox Modal -->
       <div id="photo-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">

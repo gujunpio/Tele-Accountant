@@ -5,14 +5,11 @@ TELEGRAM_BOT_TOKEN=123456789:REPLACE_WITH_BOT_TOKEN
 TELEGRAM_WEBHOOK_SECRET=REPLACE_WITH_RANDOM_SECRET_32_CHARS
 ALLOWED_TELEGRAM_USER_ID=
 
-GEMINI_API_KEY=REPLACE_WITH_GEMINI_API_KEY
-OPENROUTER_API_KEY=
+OPENROUTER_API_KEY=REPLACE_WITH_OPENROUTER_API_KEY
 
 # Optional overrides (defaults are in wrangler.jsonc)
-# GEMINI_MODEL=gemini-3.1-flash-lite
 # OPENROUTER_MODEL=google/gemini-2.5-flash-lite
-# AI_PRIMARY_PROVIDER=gemini
 # AI_TIMEOUT_MS=8000
 
-# Used only by local CLI helper scripts (npm run webhook:setup, npm run spike:check)
+# Used only by local CLI helper scripts (npm run webhook:setup)
 WORKER_URL=https://accountant-tele.<your-subdomain>.workers.dev

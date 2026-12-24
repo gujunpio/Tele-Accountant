@@ -1,4 +1,5 @@
 import { getOpenBalances } from "../db/ledger";
+import { ensureAdminBootstrapped, listActiveUsers } from "../db/users";
 import type { Env } from "../env";
 import type { EntryKind } from "./types";
 import { formatDateShort, formatVnd, todayInVietnam } from "../utils/format";
@@ -15,7 +16,6 @@ export interface ExportRow {
 }
 
 export interface CsvExportResult {
-  /** UTF-8 BOM prefixed CSV string (Excel-safe for Vietnamese). */
   csv: string;
   filename: string;
   rowCount: number;
@@ -40,6 +40,7 @@ function escapeCsvCell(value: string | number | null | undefined): string {
 
 export async function generateLedgerCsv(
   db: D1Database,
+  ownerUserId: number,
   now: Date = new Date(),
 ): Promise<CsvExportResult> {
   const res = await db
@@ -48,9 +49,11 @@ export async function generateLedgerCsv(
               e.note, e.settlement_id, e.created_at
          FROM entries e
          JOIN people p ON p.id = e.person_id
-        WHERE e.deleted_at IS NULL
+        WHERE e.owner_user_id = ?
+          AND e.deleted_at IS NULL
         ORDER BY e.entry_date DESC, e.id DESC`,
     )
+    .bind(ownerUserId)
     .all<ExportRow>();
 
   const rows = res.results ?? [];
@@ -98,7 +101,6 @@ export async function generateLedgerCsv(
   }
 
   const today = todayInVietnam(now);
-  // Prefix with UTF-8 BOM (\uFEFF) so Microsoft Excel opens Vietnamese cleanly
   const csv = "\uFEFF" + lines.join("\r\n") + "\r\n";
 
   return {
@@ -110,26 +112,22 @@ export async function generateLedgerCsv(
   };
 }
 
-export async function sendWeeklyBackup(
+export async function sendWeeklyBackupForUser(
   env: Env,
+  ownerUserId: number,
   options: { fetchImpl?: typeof fetch; now?: Date } = {},
 ): Promise<{ ok: boolean; rowCount: number; error?: string }> {
-  const chatId = env.ALLOWED_TELEGRAM_USER_ID?.trim();
   const botToken = env.TELEGRAM_BOT_TOKEN?.trim();
-  if (!chatId || !botToken) {
-    return {
-      ok: false,
-      rowCount: 0,
-      error: "Missing ALLOWED_TELEGRAM_USER_ID or TELEGRAM_BOT_TOKEN",
-    };
+  if (!botToken) {
+    return { ok: false, rowCount: 0, error: "Missing TELEGRAM_BOT_TOKEN" };
   }
 
   const now = options.now ?? new Date();
   const fetchImpl = options.fetchImpl ?? fetch;
 
   const [exported, balances] = await Promise.all([
-    generateLedgerCsv(env.DB, now),
-    getOpenBalances(env.DB),
+    generateLedgerCsv(env.DB, ownerUserId, now),
+    getOpenBalances(env.DB, ownerUserId),
   ]);
 
   let totalReceivable = 0;
@@ -147,7 +145,7 @@ export async function sendWeeklyBackup(
   ].join("\n");
 
   const form = new FormData();
-  form.append("chat_id", chatId);
+  form.append("chat_id", String(ownerUserId));
   form.append(
     "document",
     new Blob([exported.csv], { type: "text/csv;charset=utf-8" }),
@@ -173,4 +171,40 @@ export async function sendWeeklyBackup(
   }
 
   return { ok: true, rowCount: exported.rowCount };
+}
+
+/**
+ * Send private weekly CSV backups to every active user in the team.
+ */
+export async function sendWeeklyBackup(
+  env: Env,
+  options: { fetchImpl?: typeof fetch; now?: Date } = {},
+): Promise<{ ok: boolean; sentCount: number; rowCount: number; error?: string }> {
+  const now = options.now ?? new Date();
+  await ensureAdminBootstrapped(env.DB, env, now.toISOString());
+  const activeUsers = await listActiveUsers(env.DB);
+  if (activeUsers.length === 0) {
+    return { ok: false, sentCount: 0, rowCount: 0, error: "No active users" };
+  }
+
+  let sentCount = 0;
+  let totalRows = 0;
+  const errors: string[] = [];
+
+  for (const user of activeUsers) {
+    const r = await sendWeeklyBackupForUser(env, user.telegram_user_id, options);
+    if (r.ok) {
+      sentCount++;
+      totalRows += r.rowCount;
+    } else {
+      errors.push(`${user.telegram_user_id}: ${r.error ?? "failed"}`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    sentCount,
+    rowCount: totalRows,
+    error: errors.length > 0 ? errors.join("; ") : undefined,
+  };
 }

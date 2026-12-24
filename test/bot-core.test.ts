@@ -105,7 +105,6 @@ describe("Phase 1 core bot interactive flows", () => {
       TELEGRAM_BOT_TOKEN: "123:ABC",
       TELEGRAM_WEBHOOK_SECRET: "sec",
       ALLOWED_TELEGRAM_USER_ID: "1001",
-      AI_PRIMARY_PROVIDER: "openrouter",
       OPENROUTER_API_KEY: "or-key",
     };
 
@@ -171,7 +170,7 @@ describe("Phase 1 core bot interactive flows", () => {
 
     // 2. Undo -> soft deletes and shows restore button
     await post(makeCallbackUpdate(2, 1001, undoBtn));
-    expect(await getOpenBalances(db)).toHaveLength(0);
+    expect(await getOpenBalances(db, 1001)).toHaveLength(0);
     const editAfterUndo = calls.filter((c) => c.method === "editMessageText").at(-1);
     const restoreBtn = extractCallbackData(editAfterUndo?.payload).find((b) =>
       b.startsWith("r:"),
@@ -180,11 +179,11 @@ describe("Phase 1 core bot interactive flows", () => {
 
     // 3. Restore -> brings entry back
     await post(makeCallbackUpdate(3, 1001, restoreBtn));
-    expect((await getOpenBalances(db))[0]?.net).toBe(150000);
+    expect((await getOpenBalances(db, 1001))[0]?.net).toBe(150000);
 
     // 4. Flip -> lend becomes borrow (-150000)
     await post(makeCallbackUpdate(4, 1001, flipBtn));
-    expect((await getOpenBalances(db))[0]?.net).toBe(-150000);
+    expect((await getOpenBalances(db, 1001))[0]?.net).toBe(-150000);
     // Callback buttons never called AI again
     expect(aiMock).toHaveBeenCalledTimes(1);
   });
@@ -196,7 +195,6 @@ describe("Phase 1 core bot interactive flows", () => {
       TELEGRAM_BOT_TOKEN: "123:ABC",
       TELEGRAM_WEBHOOK_SECRET: "sec",
       ALLOWED_TELEGRAM_USER_ID: "1001",
-      AI_PRIMARY_PROVIDER: "openrouter",
       OPENROUTER_API_KEY: "or-key",
     };
 
@@ -248,7 +246,7 @@ describe("Phase 1 core bot interactive flows", () => {
 
     await post(makeTextUpdate(10, 1001, "chi hộ Nam, Lan 150k chia đều"));
     // Nothing saved until user answers
-    expect(await getRecentEntries(db, 10)).toHaveLength(0);
+    expect(await getRecentEntries(db, 1001, 10)).toHaveLength(0);
 
     const clarifyMsg = calls.find((c) => c.method === "sendMessage");
     expect(String(clarifyMsg?.payload.text)).toContain("50.000đ");
@@ -259,21 +257,20 @@ describe("Phase 1 core bot interactive flows", () => {
     )!;
     await post(makeCallbackUpdate(11, 1001, withoutMeBtn));
 
-    const saved = await getRecentEntries(db, 10);
+    const saved = await getRecentEntries(db, 1001, 10);
     expect(saved).toHaveLength(2);
     expect(saved.every((e) => e.amount === 75000)).toBe(true);
   });
 
   it("asks on similar person name and remembers alias after confirmation", async () => {
     const { db } = createSqliteD1();
-    const { person: minhAnh } = await getOrCreatePerson(db, "Minh Anh");
+    const { person: minhAnh } = await getOrCreatePerson(db, 1001, "Minh Anh");
 
     const env: Env = {
       DB: db,
       TELEGRAM_BOT_TOKEN: "123:ABC",
       TELEGRAM_WEBHOOK_SECRET: "sec",
       ALLOWED_TELEGRAM_USER_ID: "1001",
-      AI_PRIMARY_PROVIDER: "openrouter",
       OPENROUTER_API_KEY: "or-key",
     };
 
@@ -324,7 +321,7 @@ describe("Phase 1 core bot interactive flows", () => {
       );
 
     await post(makeTextUpdate(20, 1001, "chi hộ Minh 80k trà sữa"));
-    expect(await getRecentEntries(db, 10)).toHaveLength(0);
+    expect(await getRecentEntries(db, 1001, 10)).toHaveLength(0);
 
     const msg = calls.find((c) => c.method === "sendMessage");
     const pickExisting = extractCallbackData(msg?.payload).find((b) =>
@@ -333,11 +330,11 @@ describe("Phase 1 core bot interactive flows", () => {
     expect(pickExisting).toBeDefined();
 
     await post(makeCallbackUpdate(21, 1001, pickExisting));
-    const entries = await getRecentEntries(db, 10);
+    const entries = await getRecentEntries(db, 1001, 10);
     expect(entries).toHaveLength(1);
     expect(entries[0]?.person_id).toBe(minhAnh.id);
 
-    const aliases = await listAliases(db);
+    const aliases = await listAliases(db, 1001);
     expect(aliases).toContainEqual({
       alias_norm: "minh",
       person_id: minhAnh.id,
@@ -351,7 +348,6 @@ describe("Phase 1 core bot interactive flows", () => {
       TELEGRAM_BOT_TOKEN: "123:ABC",
       TELEGRAM_WEBHOOK_SECRET: "sec",
       ALLOWED_TELEGRAM_USER_ID: "1001",
-      AI_PRIMARY_PROVIDER: "openrouter",
       OPENROUTER_API_KEY: "or-key",
     };
 
@@ -420,7 +416,7 @@ describe("Phase 1 core bot interactive flows", () => {
 
     // Follow-up text attaches best_photo_id
     await post(makeTextUpdate(31, 1001, "chi hộ Huy 60k bún bò"));
-    const entries = await getRecentEntries(db, 10);
+    const entries = await getRecentEntries(db, 1001, 10);
     expect(entries).toHaveLength(1);
     expect(entries[0]?.photo_file_id).toBe("best_photo_id");
   });
@@ -432,7 +428,6 @@ describe("Phase 1 core bot interactive flows", () => {
       TELEGRAM_BOT_TOKEN: "123:ABC",
       TELEGRAM_WEBHOOK_SECRET: "sec",
       ALLOWED_TELEGRAM_USER_ID: "1001",
-      AI_PRIMARY_PROVIDER: "openrouter",
       OPENROUTER_API_KEY: "or-key",
     };
 
@@ -473,7 +468,7 @@ describe("Phase 1 core bot interactive flows", () => {
 
     // AI failure -> saves nothing, offers Retry button
     await post(makeTextUpdate(42, 1001, "chi hộ Nam 50k"));
-    expect(await getRecentEntries(db, 10)).toHaveLength(0);
+    expect(await getRecentEntries(db, 1001, 10)).toHaveLength(0);
     const errMsg = calls.filter((c) => c.method === "sendMessage").at(-1);
     expect(String(errMsg?.payload.text)).toContain("Không thể phân tích");
     expect(

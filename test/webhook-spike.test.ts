@@ -99,7 +99,6 @@ describe("Webhook security, deduplication, and spike endpoint", () => {
       TELEGRAM_BOT_TOKEN: "123:ABC",
       TELEGRAM_WEBHOOK_SECRET: "top-secret",
       ALLOWED_TELEGRAM_USER_ID: "1001",
-      AI_PRIMARY_PROVIDER: "openrouter",
       OPENROUTER_API_KEY: "or-key",
     };
 
@@ -156,7 +155,7 @@ describe("Webhook security, deduplication, and spike endpoint", () => {
     );
     expect(first.status).toBe(200);
     expect(aiFetchMock).toHaveBeenCalledTimes(1);
-    expect(await getRecentEntries(db, 10)).toHaveLength(1);
+    expect(await getRecentEntries(db, 1001, 10)).toHaveLength(1);
 
     // HTML escaping verified in confirmation card
     const sendMsg = telegramCalls.find((c) => c.method === "sendMessage");
@@ -179,7 +178,7 @@ describe("Webhook security, deduplication, and spike endpoint", () => {
     expect(second.status).toBe(200);
     expect(await second.json()).toEqual({ ok: true, duplicate: true });
     expect(aiFetchMock).toHaveBeenCalledTimes(1);
-    expect(await getRecentEntries(db, 10)).toHaveLength(1);
+    expect(await getRecentEntries(db, 1001, 10)).toHaveLength(1);
   });
 
   it("ignores messages from unauthorized Telegram accounts and group chats completely", async () => {
@@ -189,7 +188,6 @@ describe("Webhook security, deduplication, and spike endpoint", () => {
       TELEGRAM_BOT_TOKEN: "123:ABC",
       TELEGRAM_WEBHOOK_SECRET: "top-secret",
       ALLOWED_TELEGRAM_USER_ID: "1001",
-      AI_PRIMARY_PROVIDER: "openrouter",
       OPENROUTER_API_KEY: "or-key",
     };
 
@@ -230,7 +228,7 @@ describe("Webhook security, deduplication, and spike endpoint", () => {
 
     expect(aiFetchMock).not.toHaveBeenCalled();
     expect(telegramCalls).toHaveLength(0);
-    expect(await getRecentEntries(db, 10)).toHaveLength(0);
+    expect(await getRecentEntries(db, 1001, 10)).toHaveLength(0);
   });
 
   it("allows /myid when ALLOWED_TELEGRAM_USER_ID is unset and blocks other messages", async () => {
@@ -281,55 +279,5 @@ describe("Webhook security, deduplication, and spike endpoint", () => {
       .map((c) => String(c.payload.text));
     expect(sentTexts[0]).toContain("7777");
     expect(sentTexts[1]).toContain("ALLOWED_TELEGRAM_USER_ID");
-  });
-
-  it("protects /api/spike/gemini-check and returns metrics", async () => {
-    const { db } = createSqliteD1();
-    const env: Env = {
-      DB: db,
-      TELEGRAM_BOT_TOKEN: "123:ABC",
-      TELEGRAM_WEBHOOK_SECRET: "top-secret",
-      GEMINI_API_KEY: "gem-key",
-    };
-
-    const aiFetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          candidates: [
-            {
-              content: {
-                parts: [{ text: JSON.stringify({ reply: "OK", word_count: 2 }) }],
-              },
-            },
-          ],
-        }),
-        { status: 200 },
-      ),
-    );
-
-    const app = createApp({ fetchImpl: aiFetchMock });
-
-    const unauth = await app.request(
-      "/api/spike/gemini-check",
-      { method: "POST" },
-      env,
-    );
-    expect(unauth.status).toBe(401);
-
-    const okRes = await app.request(
-      "/api/spike/gemini-check",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Telegram-Bot-Api-Secret-Token": "top-secret",
-        },
-        body: JSON.stringify({ text: "xin chào" }),
-      },
-      env,
-    );
-    expect(okRes.status).toBe(200);
-    const json = (await okRes.json()) as Record<string, unknown>;
-    expect(json.ok).toBe(true);
   });
 });

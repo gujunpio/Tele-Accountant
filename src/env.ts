@@ -3,13 +3,12 @@ export interface Env {
   ASSETS?: Fetcher;
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_WEBHOOK_SECRET: string;
+  /** Primary admin Telegram User ID (also seeds the initial active owner account). */
   ALLOWED_TELEGRAM_USER_ID?: string;
-  GEMINI_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
-  GEMINI_MODEL?: string;
   OPENROUTER_MODEL?: string;
-  AI_PRIMARY_PROVIDER?: string;
   AI_TIMEOUT_MS?: string;
+  /** Default admin bank & static QR secrets (migrated into users table on first boot). */
   BANK_ID?: string;
   BANK_ACCOUNT_NO?: string;
   BANK_ACCOUNT_NAME?: string;
@@ -17,6 +16,6 @@ export interface Env {
   WORKER_URL?: string;
 }
 
-export const DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite";
 export const DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash-lite";
 export const DEFAULT_AI_TIMEOUT_MS = 8000;
+export const DEFAULT_DAILY_AI_LIMIT = 50;

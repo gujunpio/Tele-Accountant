@@ -57,7 +57,6 @@ function createHarness(aiMock: typeof fetch) {
     TELEGRAM_BOT_TOKEN: "123:ABC",
     TELEGRAM_WEBHOOK_SECRET: "secret-key",
     ALLOWED_TELEGRAM_USER_ID: "100001",
-    AI_PRIMARY_PROVIDER: "openrouter",
     OPENROUTER_API_KEY: "or-key",
   };
   const sent: Array<{ method: string; payload: Record<string, unknown> }> = [];
@@ -117,7 +116,7 @@ describe("Section 5 minimum message fixtures", () => {
 
     const { db, sendText } = createHarness(aiMock);
     await sendText(1, "chi hộ Minh 150k tiền cơm");
-    const entries = await getRecentEntries(db, 10);
+    const entries = await getRecentEntries(db, 100001, 10);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
       person_name: "Minh",
@@ -150,7 +149,7 @@ describe("Section 5 minimum message fixtures", () => {
 
     const { db, sendText } = createHarness(aiMock);
     await sendText(2, "nợ Hùng 200k vé xe");
-    const entries = await getRecentEntries(db, 10);
+    const entries = await getRecentEntries(db, 100001, 10);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
       person_name: "Hùng",
@@ -183,7 +182,7 @@ describe("Section 5 minimum message fixtures", () => {
 
     const { db, sendText } = createHarness(aiMock);
     await sendText(3, "Lan nợ mình 1tr2");
-    const entries = await getRecentEntries(db, 10);
+    const entries = await getRecentEntries(db, 100001, 10);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
       person_name: "Lan",
@@ -215,7 +214,7 @@ describe("Section 5 minimum message fixtures", () => {
 
     const { db, sendText } = createHarness(aiMock);
     await sendText(4, "Nam trả mình 100k");
-    const entries = await getRecentEntries(db, 10);
+    const entries = await getRecentEntries(db, 100001, 10);
     expect(entries[0]).toMatchObject({
       person_name: "Nam",
       kind: "payment_in",
@@ -246,7 +245,7 @@ describe("Section 5 minimum message fixtures", () => {
 
     const { db, sendText } = createHarness(aiMock);
     await sendText(5, "mình trả Huy 50k");
-    const entries = await getRecentEntries(db, 10);
+    const entries = await getRecentEntries(db, 100001, 10);
     expect(entries[0]).toMatchObject({
       person_name: "Huy",
       kind: "payment_out",
@@ -277,7 +276,7 @@ describe("Section 5 minimum message fixtures", () => {
 
     const { db, sent, sendText } = createHarness(aiMock);
     await sendText(6, "trả hộ Nam, Lan ăn trưa 150k chia 3");
-    const entries = await getRecentEntries(db, 10);
+    const entries = await getRecentEntries(db, 100001, 10);
     expect(entries).toHaveLength(2);
     expect(entries.map((e) => [e.person_name, e.kind, e.amount]).sort()).toEqual([
       ["Lan", "lend", 50000],
@@ -310,7 +309,7 @@ describe("Section 5 minimum message fixtures", () => {
 
     const { db, sendText } = createHarness(aiMock);
     await sendText(7, "chia đôi 90k với Nam");
-    const entries = await getRecentEntries(db, 10);
+    const entries = await getRecentEntries(db, 100001, 10);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
       person_name: "Nam",
@@ -353,7 +352,7 @@ describe("Section 5 minimum message fixtures", () => {
 
     const { db, sent, sendText } = createHarness(aiMock);
     await sendText(8, "chi hộ Minh 50k cafe\nnợ Hùng 120k xăng");
-    const balances = await getOpenBalances(db);
+    const balances = await getOpenBalances(db, 100001);
     expect(balances).toHaveLength(2);
     expect(sent.filter((s) => s.method === "sendMessage")).toHaveLength(1);
   });
@@ -369,7 +368,7 @@ describe("Section 5 minimum message fixtures", () => {
 
     const { db, sent, sendText } = createHarness(aiMock);
     await sendText(9, "hôm nay đi ăn với Minh vui quá");
-    expect(await getRecentEntries(db, 10)).toHaveLength(0);
+    expect(await getRecentEntries(db, 100001, 10)).toHaveLength(0);
     const msg = sent.find((s) => s.method === "sendMessage");
     expect(String(msg?.payload.text)).toContain("chưa lưu");
   });
@@ -401,7 +400,7 @@ describe("Section 5 minimum message fixtures", () => {
       "SD TK 0123456789 +100,000 VND luc 14:00. ND: NAM tra tien com",
     );
     // Nothing saved yet!
-    expect(await getRecentEntries(db, 10)).toHaveLength(0);
+    expect(await getRecentEntries(db, 100001, 10)).toHaveLength(0);
     const msg = sent.find((s) => s.method === "sendMessage");
     expect(String(msg?.payload.text)).toContain("ngân hàng");
     expect(String(msg?.payload.text)).toContain("Chưa lưu");

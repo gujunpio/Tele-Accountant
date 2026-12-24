@@ -22,9 +22,14 @@ export function createSqliteD1(): { db: D1Database; sqlite: DatabaseSync } {
     resolve(process.cwd(), "migrations/0003_import_external_id.sql"),
     "utf8",
   );
+  const m4 = readFileSync(
+    resolve(process.cwd(), "migrations/0004_multi_tenant.sql"),
+    "utf8",
+  );
   sqlite.exec(m1);
   sqlite.exec(m2);
   sqlite.exec(m3);
+  sqlite.exec(m4);
 
   interface InternalStmt {
     query: string;

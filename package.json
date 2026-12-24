@@ -11,7 +11,6 @@
     "db:migrate:local": "wrangler d1 migrations apply accountant-tele-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply accountant-tele-db --remote",
     "webhook:setup": "tsx scripts/setup-webhook.ts",
-    "spike:check": "tsx scripts/spike-check.ts",
     "import:v1": "tsx scripts/import-v1.ts",
     "deploy": "npm run typecheck && npm test && npm run db:migrate:remote && wrangler deploy"
   },

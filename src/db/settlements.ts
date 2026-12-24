@@ -28,7 +28,9 @@ export interface SettlementDetail {
   totals: SettlementTotals;
 }
 
-export function computeTotals(entries: Array<{ kind: EntryKind; amount: number }>): SettlementTotals {
+export function computeTotals(
+  entries: Array<{ kind: EntryKind; amount: number }>,
+): SettlementTotals {
   let lend = 0;
   let borrow = 0;
   let paymentIn = 0;
@@ -62,6 +64,7 @@ export function computeTotals(entries: Array<{ kind: EntryKind; amount: number }
 
 export async function getOpenMonthsForPerson(
   db: D1Database,
+  ownerUserId: number,
   personId: number,
 ): Promise<Array<{ month: string; count: number; net: number }>> {
   const res = await db
@@ -75,13 +78,14 @@ export async function getOpenMonthsForPerson(
                 WHEN kind = 'payment_out' THEN amount
                 ELSE 0 END), 0) AS net
          FROM entries
-        WHERE person_id = ?
+        WHERE owner_user_id = ?
+          AND person_id = ?
           AND settlement_id IS NULL
           AND deleted_at IS NULL
         GROUP BY substr(entry_date, 1, 7)
         ORDER BY month DESC`,
     )
-    .bind(personId)
+    .bind(ownerUserId, personId)
     .all<{ month: string; count: number; net: number }>();
 
   return (res.results ?? []).map((r) => ({
@@ -93,6 +97,7 @@ export async function getOpenMonthsForPerson(
 
 export async function getOpenEntriesForPerson(
   db: D1Database,
+  ownerUserId: number,
   personId: number,
   month: string | null = null,
 ): Promise<EntryRow[]> {
@@ -104,13 +109,14 @@ export async function getOpenEntriesForPerson(
                 e.deleted_at, e.created_at
            FROM entries e
            JOIN people p ON p.id = e.person_id
-          WHERE e.person_id = ?
+          WHERE e.owner_user_id = ?
+            AND e.person_id = ?
             AND e.settlement_id IS NULL
             AND e.deleted_at IS NULL
             AND substr(e.entry_date, 1, 7) = ?
           ORDER BY e.entry_date ASC, e.id ASC`,
       )
-      .bind(personId, month)
+      .bind(ownerUserId, personId, month)
       .all<EntryRow>();
     return res.results ?? [];
   }
@@ -122,22 +128,20 @@ export async function getOpenEntriesForPerson(
               e.deleted_at, e.created_at
          FROM entries e
          JOIN people p ON p.id = e.person_id
-        WHERE e.person_id = ?
+        WHERE e.owner_user_id = ?
+          AND e.person_id = ?
           AND e.settlement_id IS NULL
           AND e.deleted_at IS NULL
         ORDER BY e.entry_date ASC, e.id ASC`,
     )
-    .bind(personId)
+    .bind(ownerUserId, personId)
     .all<EntryRow>();
   return res.results ?? [];
 }
 
-/**
- * Create a new 'issued' settlement snapshotting the exact open entry IDs at this moment.
- * Does NOT close the entries yet; marking paid will close ONLY these snapshotted entries.
- */
 export async function issueSettlement(
   db: D1Database,
+  ownerUserId: number,
   personId: number,
   month: string | null = null,
   nowIso: string = new Date().toISOString(),
@@ -146,6 +150,7 @@ export async function issueSettlement(
     month && /^\d{4}-\d{2}$/.test(month) ? month : null;
   const openEntries = await getOpenEntriesForPerson(
     db,
+    ownerUserId,
     personId,
     normalizedMonth,
   );
@@ -156,10 +161,10 @@ export async function issueSettlement(
   const totals = computeTotals(openEntries);
   const insertRes = await db
     .prepare(
-      `INSERT INTO settlements (person_id, month, net, status, created_at, paid_at)
-       VALUES (?, ?, ?, 'issued', ?, NULL)`,
+      `INSERT INTO settlements (owner_user_id, person_id, month, net, status, created_at, paid_at)
+       VALUES (?, ?, ?, ?, 'issued', ?, NULL)`,
     )
-    .bind(personId, normalizedMonth, totals.net, nowIso)
+    .bind(ownerUserId, personId, normalizedMonth, totals.net, nowIso)
     .run();
 
   const settlementId = Number(insertRes.meta?.last_row_id ?? 0);
@@ -195,6 +200,7 @@ export async function issueSettlement(
 
 export async function getSettlementDetail(
   db: D1Database,
+  ownerUserId: number,
   settlementId: number,
 ): Promise<SettlementDetail | null> {
   const settlement = await db
@@ -203,9 +209,9 @@ export async function getSettlementDetail(
               s.status, s.created_at, s.paid_at
          FROM settlements s
          JOIN people p ON p.id = s.person_id
-        WHERE s.id = ?`,
+        WHERE s.id = ? AND s.owner_user_id = ?`,
     )
-    .bind(settlementId)
+    .bind(settlementId, ownerUserId)
     .first<SettlementRow>();
 
   if (!settlement) return null;
@@ -218,10 +224,10 @@ export async function getSettlementDetail(
          FROM settlement_entries se
          JOIN entries e ON e.id = se.entry_id
          JOIN people p ON p.id = e.person_id
-        WHERE se.settlement_id = ?
+        WHERE se.settlement_id = ? AND e.owner_user_id = ?
         ORDER BY e.entry_date ASC, e.id ASC`,
     )
-    .bind(settlementId)
+    .bind(settlementId, ownerUserId)
     .all<EntryRow>();
 
   const entries = entriesRes.results ?? [];
@@ -242,20 +248,13 @@ export type MarkPaidResult =
   | { status: "voided_stale"; detail: SettlementDetail; reason: string }
   | { status: "not_found" };
 
-/**
- * Mark an issued settlement as paid:
- * - Verifies every snapshotted entry is still open, undeleted, belongs to the same person,
- *   and sums to the exact issued net.
- * - If any entry was modified, deleted, or settled elsewhere, automatically voids the
- *   settlement and asks the user to reissue.
- * - Otherwise closes ONLY the snapshotted entries in one batch, leaving any newer entries open.
- */
 export async function markSettlementPaid(
   db: D1Database,
+  ownerUserId: number,
   settlementId: number,
   nowIso: string = new Date().toISOString(),
 ): Promise<MarkPaidResult> {
-  const detail = await getSettlementDetail(db, settlementId);
+  const detail = await getSettlementDetail(db, ownerUserId, settlementId);
   if (!detail) return { status: "not_found" };
 
   if (detail.settlement.status === "paid") {
@@ -265,7 +264,6 @@ export async function markSettlementPaid(
     return { status: "already_void", detail };
   }
 
-  // Integrity check on snapshotted entries
   let staleReason: string | null = null;
   if (detail.entries.length === 0) {
     staleReason = "Phiếu không còn khoản giao dịch nào.";
@@ -295,50 +293,55 @@ export async function markSettlementPaid(
 
   if (staleReason) {
     await db
-      .prepare("UPDATE settlements SET status = 'void' WHERE id = ? AND status = 'issued'")
-      .bind(settlementId)
+      .prepare(
+        "UPDATE settlements SET status = 'void' WHERE id = ? AND owner_user_id = ? AND status = 'issued'",
+      )
+      .bind(settlementId, ownerUserId)
       .run();
-    const voidedDetail = (await getSettlementDetail(db, settlementId)) ?? {
-      ...detail,
-      settlement: { ...detail.settlement, status: "void" as const },
-    };
+    const voidedDetail =
+      (await getSettlementDetail(db, ownerUserId, settlementId)) ?? {
+        ...detail,
+        settlement: { ...detail.settlement, status: "void" as const },
+      };
     return { status: "voided_stale", detail: voidedDetail, reason: staleReason };
   }
 
-  // Close ONLY the snapshotted entries in one atomic batch
   const stmts = [
     ...detail.entries.map((entry) =>
       db
         .prepare(
-          "UPDATE entries SET settlement_id = ? WHERE id = ? AND settlement_id IS NULL AND deleted_at IS NULL",
+          "UPDATE entries SET settlement_id = ? WHERE id = ? AND owner_user_id = ? AND settlement_id IS NULL AND deleted_at IS NULL",
         )
-        .bind(settlementId, entry.id),
+        .bind(settlementId, entry.id, ownerUserId),
     ),
     db
       .prepare(
-        "UPDATE settlements SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'issued'",
+        "UPDATE settlements SET status = 'paid', paid_at = ? WHERE id = ? AND owner_user_id = ? AND status = 'issued'",
       )
-      .bind(nowIso, settlementId),
+      .bind(nowIso, settlementId, ownerUserId),
   ];
 
   const results = await db.batch(stmts);
-  // Verify every snapshotted entry was actually updated (guards against concurrent races)
   const expectedUpdates = detail.entries.length;
   for (let i = 0; i < expectedUpdates; i++) {
     if ((results[i]?.meta?.changes ?? 0) !== 1) {
-      // Revert any partial updates and void the stale settlement
       await db.batch([
         db
-          .prepare("UPDATE entries SET settlement_id = NULL WHERE settlement_id = ?")
-          .bind(settlementId),
+          .prepare(
+            "UPDATE entries SET settlement_id = NULL WHERE settlement_id = ? AND owner_user_id = ?",
+          )
+          .bind(settlementId, ownerUserId),
         db
-          .prepare("UPDATE settlements SET status = 'void', paid_at = NULL WHERE id = ?")
-          .bind(settlementId),
+          .prepare(
+            "UPDATE settlements SET status = 'void', paid_at = NULL WHERE id = ? AND owner_user_id = ?",
+          )
+          .bind(settlementId, ownerUserId),
       ]);
-      const voidedDetail = (await getSettlementDetail(db, settlementId)) ?? {
-        ...detail,
-        settlement: { ...detail.settlement, status: "void" as const },
-      };
+      const voidedDetail =
+        (await getSettlementDetail(db, ownerUserId, settlementId)) ?? {
+          ...detail,
+          settlement: { ...detail.settlement, status: "void" as const },
+        };
       return {
         status: "voided_stale",
         detail: voidedDetail,
@@ -347,28 +350,36 @@ export async function markSettlementPaid(
     }
   }
 
-  const paidDetail = (await getSettlementDetail(db, settlementId)) ?? {
-    ...detail,
-    settlement: { ...detail.settlement, status: "paid" as const, paid_at: nowIso },
-  };
+  const paidDetail =
+    (await getSettlementDetail(db, ownerUserId, settlementId)) ?? {
+      ...detail,
+      settlement: {
+        ...detail.settlement,
+        status: "paid" as const,
+        paid_at: nowIso,
+      },
+    };
   return { status: "paid", detail: paidDetail };
 }
 
 export async function voidSettlement(
   db: D1Database,
+  ownerUserId: number,
   settlementId: number,
 ): Promise<{ ok: boolean; detail: SettlementDetail | null }> {
-  const detail = await getSettlementDetail(db, settlementId);
+  const detail = await getSettlementDetail(db, ownerUserId, settlementId);
   if (!detail) return { ok: false, detail: null };
   if (detail.settlement.status !== "issued") {
     return { ok: false, detail };
   }
 
   await db
-    .prepare("UPDATE settlements SET status = 'void' WHERE id = ? AND status = 'issued'")
-    .bind(settlementId)
+    .prepare(
+      "UPDATE settlements SET status = 'void' WHERE id = ? AND owner_user_id = ? AND status = 'issued'",
+    )
+    .bind(settlementId, ownerUserId)
     .run();
 
-  const updated = await getSettlementDetail(db, settlementId);
+  const updated = await getSettlementDetail(db, ownerUserId, settlementId);
   return { ok: true, detail: updated };
 }

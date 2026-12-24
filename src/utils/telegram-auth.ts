@@ -42,10 +42,6 @@ function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/**
- * Compute Telegram Mini App initData HMAC-SHA256 hash.
- * Spec: https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
- */
 export async function computeTelegramInitDataHash(
   dataCheckString: string,
   botToken: string,
@@ -56,12 +52,14 @@ export async function computeTelegramInitDataHash(
 }
 
 /**
- * Verify Telegram WebApp initData signature, auth_date freshness, and single-owner user ID.
+ * Verify Telegram WebApp initData HMAC-SHA256 signature and auth_date freshness.
+ * If allowedUserId is provided, also enforces that specific user ID (single-user guard).
+ * In multi-tenant mode, omit allowedUserId and verify active membership against the `users` table.
  */
 export async function verifyTelegramInitData(params: {
   initData: string | null | undefined;
   botToken: string | undefined;
-  allowedUserId: string | undefined;
+  allowedUserId?: string;
   maxAgeSeconds?: number;
   nowSeconds?: number;
 }): Promise<InitDataVerifyResult> {
@@ -71,10 +69,6 @@ export async function verifyTelegramInitData(params: {
   }
   if (!params.botToken?.trim()) {
     return { ok: false, error: "Bot token not configured" };
-  }
-  const allowedId = params.allowedUserId?.trim();
-  if (!allowedId) {
-    return { ok: false, error: "ALLOWED_TELEGRAM_USER_ID is not configured" };
   }
 
   const search = new URLSearchParams(raw);
@@ -107,7 +101,7 @@ export async function verifyTelegramInitData(params: {
   }
 
   const nowSeconds = params.nowSeconds ?? Math.floor(Date.now() / 1000);
-  const maxAgeSeconds = params.maxAgeSeconds ?? 86400; // 24 hours
+  const maxAgeSeconds = params.maxAgeSeconds ?? 86400;
   if (authDate > nowSeconds + 60) {
     return { ok: false, error: "auth_date is in the future" };
   }
@@ -131,7 +125,8 @@ export async function verifyTelegramInitData(params: {
     return { ok: false, error: "Invalid user ID" };
   }
 
-  if (String(user.id) !== allowedId) {
+  const allowedId = params.allowedUserId?.trim();
+  if (allowedId && String(user.id) !== allowedId) {
     return { ok: false, error: "Forbidden user" };
   }
 

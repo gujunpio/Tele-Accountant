@@ -1,7 +1,6 @@
 import { z } from "zod";
 import {
   DEFAULT_AI_TIMEOUT_MS,
-  DEFAULT_GEMINI_MODEL,
   DEFAULT_OPENROUTER_MODEL,
   type Env,
 } from "../env";
@@ -38,54 +37,12 @@ export type ParsedMessage = z.infer<typeof ParsedMessageSchema>;
 
 export interface ParseAiResult {
   ok: boolean;
-  provider: "gemini" | "openrouter";
+  provider: "openrouter";
   model: string;
-  fallbackUsed: boolean;
   latencyMs: number;
   data?: ParsedMessage;
   error?: string;
 }
-
-const PARSER_JSON_SCHEMA = {
-  type: "object",
-  properties: {
-    items: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          kind: {
-            type: ["string", "null"],
-            enum: ["lend", "borrow", "payment_in", "payment_out", null],
-          },
-          people: {
-            type: "array",
-            items: { type: "string" },
-          },
-          amount: { type: ["integer", "null"] },
-          amount_is_total: { type: "boolean" },
-          split: { type: "string", enum: ["none", "equal"] },
-          include_me: { type: ["boolean", "null"] },
-          split_divisor: { type: ["integer", "null"] },
-          note: { type: "string" },
-          date: { type: ["string", "null"] },
-        },
-        required: [
-          "kind",
-          "people",
-          "amount",
-          "amount_is_total",
-          "split",
-          "include_me",
-          "note",
-        ],
-      },
-    },
-    unclear: { type: ["string", "null"] },
-    is_bank_notification: { type: "boolean" },
-  },
-  required: ["items", "unclear", "is_bank_notification"],
-} as const;
 
 export function buildKnownPeopleSummary(
   people: Person[],
@@ -160,7 +117,6 @@ function extractJsonText(raw: string): unknown {
   try {
     return JSON.parse(candidate);
   } catch {
-    // Try extracting outermost {...} if model added stray prose
     const start = candidate.indexOf("{");
     const end = candidate.lastIndexOf("}");
     if (start >= 0 && end > start) {
@@ -210,118 +166,41 @@ function normalizeParsedJson(raw: unknown): unknown {
   return obj;
 }
 
-async function callGeminiParser(
-  prompt: string,
-  options: {
-    apiKey: string;
-    model: string;
-    timeoutMs: number;
-    fetchImpl: typeof fetch;
-  },
-): Promise<ParseAiResult> {
+export async function parseMessageWithAi(params: {
+  messageText: string;
+  today: string;
+  people: Person[];
+  aliases: Alias[];
+  env: Env;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseAiResult> {
   const startedAt = Date.now();
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(options.model)}:generateContent`;
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const parsedTimeout = Number(params.env.AI_TIMEOUT_MS);
+  const timeoutMs =
+    Number.isFinite(parsedTimeout) && parsedTimeout > 0
+      ? parsedTimeout
+      : DEFAULT_AI_TIMEOUT_MS;
+  const model = params.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
+  const apiKey = params.env.OPENROUTER_API_KEY?.trim();
 
-  try {
-    const res = await fetchWithTimeout(
-      endpoint,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": options.apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0,
-            responseMimeType: "application/json",
-            responseJsonSchema: PARSER_JSON_SCHEMA,
-            thinkingConfig: { thinkingLevel: "MINIMAL" },
-          },
-        }),
-      },
-      options.timeoutMs,
-      options.fetchImpl,
-    );
-
-    const rawBody = await res.text();
-    const latencyMs = Date.now() - startedAt;
-    if (!res.ok) {
-      return {
-        ok: false,
-        provider: "gemini",
-        model: options.model,
-        fallbackUsed: false,
-        latencyMs,
-        error: `Gemini HTTP ${res.status}: ${rawBody.slice(0, 250)}`,
-      };
-    }
-
-    const body = JSON.parse(rawBody) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = body.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? "")
-      .join("")
-      .trim();
-
-    if (!text) {
-      return {
-        ok: false,
-        provider: "gemini",
-        model: options.model,
-        fallbackUsed: false,
-        latencyMs,
-        error: "Gemini returned an empty response.",
-      };
-    }
-
-    const parsed = ParsedMessageSchema.safeParse(
-      normalizeParsedJson(extractJsonText(text)),
-    );
-    if (!parsed.success) {
-      return {
-        ok: false,
-        provider: "gemini",
-        model: options.model,
-        fallbackUsed: false,
-        latencyMs,
-        error: `Gemini schema error: ${parsed.error.message}`,
-      };
-    }
-
-    return {
-      ok: true,
-      provider: "gemini",
-      model: options.model,
-      fallbackUsed: false,
-      latencyMs,
-      data: parsed.data,
-    };
-  } catch (err) {
-    const latencyMs = Date.now() - startedAt;
+  if (!apiKey) {
     return {
       ok: false,
-      provider: "gemini",
-      model: options.model,
-      fallbackUsed: false,
-      latencyMs,
-      error: err instanceof Error ? err.message : String(err),
+      provider: "openrouter",
+      model,
+      latencyMs: 0,
+      error: "OPENROUTER_API_KEY is not configured.",
     };
   }
-}
 
-async function callOpenRouterParser(
-  prompt: string,
-  options: {
-    apiKey: string;
-    model: string;
-    timeoutMs: number;
-    fetchImpl: typeof fetch;
-  },
-): Promise<ParseAiResult> {
-  const startedAt = Date.now();
+  const prompt = buildParserPrompt({
+    messageText: params.messageText,
+    today: params.today,
+    people: params.people,
+    aliases: params.aliases,
+  });
+
   try {
     const res = await fetchWithTimeout(
       "https://openrouter.ai/api/v1/chat/completions",
@@ -329,17 +208,17 @@ async function callOpenRouterParser(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${options.apiKey}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          model: options.model,
+          model,
           temperature: 0,
           response_format: { type: "json_object" },
           messages: [{ role: "user", content: prompt }],
         }),
       },
-      options.timeoutMs,
-      options.fetchImpl,
+      timeoutMs,
+      fetchImpl,
     );
 
     const rawBody = await res.text();
@@ -348,8 +227,7 @@ async function callOpenRouterParser(
       return {
         ok: false,
         provider: "openrouter",
-        model: options.model,
-        fallbackUsed: false,
+        model,
         latencyMs,
         error: `OpenRouter HTTP ${res.status}: ${rawBody.slice(0, 250)}`,
       };
@@ -363,8 +241,7 @@ async function callOpenRouterParser(
       return {
         ok: false,
         provider: "openrouter",
-        model: options.model,
-        fallbackUsed: false,
+        model,
         latencyMs,
         error: "OpenRouter returned an empty response.",
       };
@@ -377,8 +254,7 @@ async function callOpenRouterParser(
       return {
         ok: false,
         provider: "openrouter",
-        model: options.model,
-        fallbackUsed: false,
+        model,
         latencyMs,
         error: `OpenRouter schema error: ${parsed.error.message}`,
       };
@@ -387,109 +263,23 @@ async function callOpenRouterParser(
     return {
       ok: true,
       provider: "openrouter",
-      model: options.model,
-      fallbackUsed: false,
+      model,
       latencyMs,
       data: parsed.data,
     };
   } catch (err) {
     const latencyMs = Date.now() - startedAt;
+    const isAbort = err instanceof Error && err.name === "AbortError";
     return {
       ok: false,
       provider: "openrouter",
-      model: options.model,
-      fallbackUsed: false,
+      model,
       latencyMs,
-      error: err instanceof Error ? err.message : String(err),
+      error: isAbort
+        ? `OpenRouter request timed out after ${timeoutMs}ms`
+        : err instanceof Error
+          ? err.message
+          : String(err),
     };
   }
-}
-
-export async function parseMessageWithAi(params: {
-  messageText: string;
-  today: string;
-  people: Person[];
-  aliases: Alias[];
-  env: Env;
-  fetchImpl?: typeof fetch;
-}): Promise<ParseAiResult> {
-  const fetchImpl = params.fetchImpl ?? fetch;
-  const parsedTimeout = Number(params.env.AI_TIMEOUT_MS);
-  const timeoutMs =
-    Number.isFinite(parsedTimeout) && parsedTimeout > 0
-      ? parsedTimeout
-      : DEFAULT_AI_TIMEOUT_MS;
-
-  const primary =
-    params.env.AI_PRIMARY_PROVIDER?.trim().toLowerCase() === "openrouter"
-      ? "openrouter"
-      : "gemini";
-  const geminiModel = params.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
-  const openRouterModel =
-    params.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
-
-  const prompt = buildParserPrompt({
-    messageText: params.messageText,
-    today: params.today,
-    people: params.people,
-    aliases: params.aliases,
-  });
-
-  const callProvider = (
-    provider: "gemini" | "openrouter",
-  ): Promise<ParseAiResult> => {
-    if (provider === "gemini") {
-      if (!params.env.GEMINI_API_KEY?.trim()) {
-        return Promise.resolve({
-          ok: false,
-          provider: "gemini",
-          model: geminiModel,
-          fallbackUsed: false,
-          latencyMs: 0,
-          error: "GEMINI_API_KEY is not configured.",
-        });
-      }
-      return callGeminiParser(prompt, {
-        apiKey: params.env.GEMINI_API_KEY.trim(),
-        model: geminiModel,
-        timeoutMs,
-        fetchImpl,
-      });
-    }
-
-    if (!params.env.OPENROUTER_API_KEY?.trim()) {
-      return Promise.resolve({
-        ok: false,
-        provider: "openrouter",
-        model: openRouterModel,
-        fallbackUsed: false,
-        latencyMs: 0,
-        error: "OPENROUTER_API_KEY is not configured.",
-      });
-    }
-    return callOpenRouterParser(prompt, {
-      apiKey: params.env.OPENROUTER_API_KEY.trim(),
-      model: openRouterModel,
-      timeoutMs,
-      fetchImpl,
-    });
-  };
-
-  const first = await callProvider(primary);
-  if (first.ok) {
-    return first;
-  }
-
-  const secondary = primary === "gemini" ? "openrouter" : "gemini";
-  const hasSecondary =
-    secondary === "gemini"
-      ? Boolean(params.env.GEMINI_API_KEY?.trim())
-      : Boolean(params.env.OPENROUTER_API_KEY?.trim());
-
-  if (!hasSecondary) {
-    return first;
-  }
-
-  const second = await callProvider(secondary);
-  return { ...second, fallbackUsed: true };
 }
